@@ -1,6 +1,6 @@
 //******************************************************************************
 //*
-//*     scmRTOS demo for STM32F407VG (STM32F4-Discovery), ARM GCC.
+//*     scmRTOS demo for STM32F4xx (STM32F407VG), ARM GCC.
 //*
 //*     Four processes cooperate through OS primitives, on top of the same
 //*     startup / clock / UART code as the bare-metal hello_stm32f4 target:
@@ -35,7 +35,7 @@
 #include "esp_at.h"      // hardware-free AT line parser / framer
 #include "esp_uart.h"    // USART3 (PC10/PC11) interrupt-driven transport to the ESP32-C3
 #include "cat_image.h"   // plasticine-cat mascot JPEG served at GET /cat
-#include "favicon_image.h"  // mascot-face ICO favicon served at GET /favicon.ico
+#include "favicon_image.h"  // cogitor brand-mark ICO served at GET /favicon.ico
 
 //------------------------------------------------------------------------------
 // LED pins. board_init() configures PD12..PD15 as push-pull outputs plus PA1.
@@ -107,10 +107,18 @@ OS::TEventFlag esp_rx_event; // signaled by the USART3 RX ISR when a byte is buf
 
 namespace {
 
-// Access point to join. Replace these placeholders with your own 2.4 GHz
-// network before building; the ESP32-C3 supports 2.4 GHz networks only.
-constexpr const char* kWifiSsid = "YOUR_WIFI_SSID";
-constexpr const char* kWifiPass = "YOUR_WIFI_PASSWORD";
+// Access point to join. The real SSID/password are injected at build time from
+// out-of-band config (see CMakeLists.txt: CMakeUserPresets.json / .env / -D),
+// so they never reach the repository. Left undefined they fall back to the
+// placeholders below and the gateway will not associate. 2.4 GHz only.
+#ifndef WIFI_SSID_STRING
+#define WIFI_SSID_STRING "YOUR_WIFI_SSID"
+#endif
+#ifndef WIFI_PASS_STRING
+#define WIFI_PASS_STRING "YOUR_WIFI_PASSWORD"
+#endif
+constexpr const char* kWifiSsid = WIFI_SSID_STRING;
+constexpr const char* kWifiPass = WIFI_PASS_STRING;
 
 // TCP port the ESP-AT server listens on.
 constexpr int kServerPort = 80;
@@ -352,7 +360,8 @@ static const char kIndexPage[] =
     "<!doctype html><html lang=en><head><meta charset=utf-8>"
     "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
     "<title>cogitor · STM32 gateway</title>"
-    "<link rel=icon href=/favicon.ico>"
+    "<link rel=icon type=image/svg+xml href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 124 124'%3E%3Crect x='-12' y='-12' width='124' height='124' rx='24' fill='%230B0E11'/%3E%3Cpath d='M93.3 33V25L50 0 6.7 25v50L50 100l43.3-25v-8H75.1L50 81.5 22.7 65.75v-31.5L50 18.5 75.1 33z' fill='%23EDEFF2'/%3E%3Cpath d='M50 30l17.3 10v20L50 70 32.7 60V40z' fill='%236E8BFF'/%3E%3C/svg%3E\">"
+    "<link rel=icon type=image/x-icon href=/favicon.ico>"
     "<link href=\"https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,wght@0,600;1,600&family=Manrope&family=JetBrains+Mono:wght@400;500&display=swap\" rel=stylesheet>"
     "<style>"
     ":root{--bg:#0B0E11;--fg:#E9EDEF;--sf:#12171C;--logic:#E8A33D;--assoc:#7EE0C0;--r:4px;"
@@ -371,7 +380,7 @@ static const char kIndexPage[] =
     ".sub{font:400 12.5px/1.5 var(--fm);letter-spacing:.11em;text-transform:uppercase;color:color-mix(in oklab,var(--assoc),var(--fg) 32%);margin-top:16px}"
     ".stage{position:relative;margin:28px 0;border:1px solid var(--line);border-radius:calc(var(--r)*2);background:radial-gradient(105% 70% at 50% 4%,var(--lw),transparent 58%),radial-gradient(80% 60% at 50% 108%,var(--aw),transparent 62%),linear-gradient(to bottom,color-mix(in oklab,var(--sf),var(--fg) 3%),color-mix(in oklab,var(--sf),var(--bg) 45%));box-shadow:0 18px 40px -18px rgba(0,0,0,.8);overflow:hidden;padding:clamp(16px,4vw,34px);display:grid;place-items:center}"
     ".stage::after{content:\"\";position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(to right,var(--line) 1px,transparent 1px),linear-gradient(to bottom,var(--line) 1px,transparent 1px);background-size:36px 36px;opacity:.5;-webkit-mask-image:radial-gradient(75% 65% at 50% 46%,transparent 34%,#000 82%);mask-image:radial-gradient(75% 65% at 50% 46%,transparent 34%,#000 82%)}"
-    ".stage img{position:relative;z-index:1;width:min(94%,520px);height:auto;border-radius:calc(var(--r)*2);border:1px solid var(--line2);box-shadow:0 18px 40px -18px rgba(0,0,0,.9)}"
+    ".stage img{position:relative;z-index:1;width:min(82%,320px);height:auto;border-radius:calc(var(--r)*2);border:1px solid var(--line2);box-shadow:0 18px 40px -18px rgba(0,0,0,.9)}"
     ".card{background:linear-gradient(to bottom,color-mix(in oklab,var(--sf),var(--fg) 7%),color-mix(in oklab,var(--sf),var(--fg) 3%));border:1px solid var(--line);border-radius:calc(var(--r)*2);padding:16px 18px;margin:14px 0}"
     ".row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:6px 0}"
     ".k{font:400 10px/1 var(--fm);letter-spacing:.14em;text-transform:uppercase;color:var(--ink4)}"

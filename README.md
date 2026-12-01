@@ -1,12 +1,8 @@
 # hello-stm32f4
 
-Минимальный «Hello, world!» для **STM32F407VG** (плата STM32F4-Discovery):
+Минимальный «Hello, world!» для **STM32F4xx** (STM32F407VG):
 часы 168 МГц от кварца 8 МГц, `printf()` через USART2 (PA2/PA3, 115200 8N1),
 раз в секунду переключаются светодиоды PD12–PD15.
-
-> У встроенного ST-Link/V2 на Discovery **нет виртуального COM-порта**, а второй
-> mini-USB (CN5) — это USB OTG FS самого МК. Поэтому для вывода нужен внешний
-> USB-UART адаптер: RX адаптера → PA2, TX → PA3, GND → GND.
 
 Проект собран на знаниях из соседних репозиториев `scmrtos`,
 `scmrtos-sample-projects` и `doc-ru`: взяты их подход к startup-коду,
@@ -30,7 +26,7 @@
 | `src/board.cpp` | PLL 8 МГц → 168 МГц, GPIO, USART2, SysTick-задержка |
 | `src/main.cpp` | bare-metal hello world (цель `hello_stm32f4`) |
 | `src/retarget.c` | `_write()` → USART2, чтобы работал `printf()` |
-| `src-rtos/main.cpp` | demo scmRTOS: 3 процесса (цель `hello_rtos`) |
+| `src-rtos/main.cpp` | demo scmRTOS: 4 процесса + WiFi-шлюз на ESP32-C3 с мини HTTP-сервером (цель `hello_rtos`) |
 | `src-rtos/scmRTOS_CONFIG.h`, `scmRTOS_TARGET_CFG.h`, `scmRTOS_extensions.h` | конфигурация ОС под проект |
 | `third_party/scmrtos/` | vendored ядро scmRTOS v5.2.0 (`core/`) + порт Cortex-M4F GCC (`port/cortex/mx-gcc/`) |
 | `cmsis/` | CMSIS Core V4.30 + `stm32f4xx.h` (взяты из `scmrtos-sample-projects`) |
@@ -41,8 +37,8 @@
 ## Требования
 
 * CLion 2024.2+ (поддерживает CMake Presets) либо CMake ≥ 3.21;
-* Arm GNU Toolchain (`arm-none-eabi-gcc`). Portable-сборка уже лежит в
-  `D:\tools\arm-gnu-toolchain\xpack-arm-none-eabi-gcc-15.2.1-1.1`.
+* Arm GNU Toolchain (`arm-none-eabi-gcc`) — любая сборка; путь к ней задаётся
+  ниже (в проект не зашивается).
 
 Toolchain ищется в таком порядке: `-DARM_GNU_TOOLCHAIN_PATH=...`,
 переменная окружения `ARM_GNU_TOOLCHAIN_PATH`, затем `PATH`.
@@ -52,7 +48,7 @@ Toolchain ищется в таком порядке: `-DARM_GNU_TOOLCHAIN_PATH=.
 *Settings → Build, Execution, Deployment → CMake → (профиль) → CMake options*:
 
 ```text
--DARM_GNU_TOOLCHAIN_PATH=D:\tools\arm-gnu-toolchain\xpack-arm-none-eabi-gcc-15.2.1-1.1
+-DARM_GNU_TOOLCHAIN_PATH=<каталог тулчейна>
 ```
 
 То же добавить в профиль Release. Хранится в `.idea`, систему не трогает.
@@ -63,7 +59,7 @@ Toolchain ищется в таком порядке: `-DARM_GNU_TOOLCHAIN_PATH=.
 Если хочется, чтобы переменная была в любой консоли (опционально):
 
 ```bat
-setx ARM_GNU_TOOLCHAIN_PATH "D:\tools\arm-gnu-toolchain\xpack-arm-none-eabi-gcc-15.2.1-1.1"
+setx ARM_GNU_TOOLCHAIN_PATH "<каталог тулчейна>"
 ```
 
 затем перезапустить CLion.
@@ -85,7 +81,7 @@ setx ARM_GNU_TOOLCHAIN_PATH "D:\tools\arm-gnu-toolchain\xpack-arm-none-eabi-gcc-
 ## Сборка из консоли
 
 ```bash
-export ARM_GNU_TOOLCHAIN_PATH="D:/tools/arm-gnu-toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1"
+export ARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
 cmake --preset stm32-debug
 cmake --build --preset stm32-debug                 # обе цели
 cmake --build --preset stm32-debug --target hello_rtos   # только RTOS-demo
@@ -101,25 +97,25 @@ cmake --build --preset stm32-debug --target hello_rtos   # только RTOS-dem
 > ```bash
 > cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 >       -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
->       -DARM_GNU_TOOLCHAIN_PATH="D:/tools/arm-gnu-toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1"
+>       -DARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
 > cmake --build build/debug
 > ```
 
 ## Прошивка и проверка
 
-Плата STM32F4-Discovery, ST-Link подключён по SWD. Любой из вариантов:
+Плата на STM32F4xx, ST-Link подключён по SWD. Любой из вариантов:
 
 ```bat
 REM STM32CubeProgrammer CLI
 STM32_Programmer_CLI -c port=SWD -w build\debug\hello_stm32f4.hex -v -rst
 
 REM OpenOCD
-openocd -f board/stm32f4discovery.cfg ^
+openocd -f interface/stlink.cfg -f target/stm32f4x.cfg ^
         -c "program build/debug/hello_stm32f4.elf verify reset exit"
 ```
 
-Терминал: COM-порт внешнего USB-UART адаптера (на Discovery у ST-Link VCP нет),
-**115200 8N1**, без flow control. Должно появиться:
+Терминал: COM-порт USB-UART на PA2/PA3, **115200 8N1**, без flow control. Должно
+появиться:
 
 ```text
 Hello, world!
@@ -146,7 +142,7 @@ Hello from STM32F4! tick = 1
   с **CMake Presets**, где поле *CMake options* игнорируется):
 
   ```dotenv
-  OPENOCD_PATH=D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe
+  OPENOCD_PATH=<путь к openocd.exe>
   ```
 
 * `-DOPENOCD_PATH=...` в *CMake options* профиля (если пресеты не используются);
@@ -177,50 +173,53 @@ cmake --build build/debug --target flash_hello_stm32f4
 
 ### Отладка в CLion (F5)
 
-Portable OpenOCD уже лежит в `D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe`
-(ставить ничего не нужно). Проверено: прошивка и отладочная сессия работают.
+Нужен OpenOCD с поддержкой ST-Link; путь к нему задаётся переменной
+`OPENOCD_PATH` (см. выше) и в проект не зашивается.
 
 1. *Settings → Build, Execution, Deployment → Embedded Development*:
-   укажи путь к `openocd.exe` выше (чтобы CLion сам его находил).
+   укажи путь к `openocd.exe` (чтобы CLion сам его находил).
 2. *Run → Edit Configurations → «+» → Embedded GDB Server*:
    * **Executable / target** — цель `hello_stm32f4` (или `build/debug/hello_stm32f4.elf`);
-   * **GDB** — `D:\tools\arm-gnu-toolchain\xpack-arm-none-eabi-gcc-15.2.1-1.1\bin\arm-none-eabi-gdb.exe`;
-   * **GDB server** — `D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe`;
-   * **аргументы сервера** — `-f board/stm32f4discovery.cfg`
-     (эквивалент: `-f interface/stlink.cfg -f target/stm32f4x.cfg`);
+   * **GDB** — `<каталог тулчейна>\bin\arm-none-eabi-gdb.exe`;
+   * **GDB server** — `<путь к openocd.exe>`;
+   * **аргументы сервера** — `-f interface/stlink.cfg -f target/stm32f4x.cfg`);
    * **Download executable** — включено (flash + reset).
 3. F5: CLion соберёт, прошьёт и остановится на точках останова.
 
 Прошивка без CLion:
 
 ```bat
-D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe -f interface/stlink.cfg -f target/stm32f4x.cfg ^
+<путь к openocd.exe> -f interface/stlink.cfg -f target/stm32f4x.cfg ^
         -c "program build/debug/hello_stm32f4.elf verify reset exit"
 ```
 
 ## Demo scmRTOS (цель `hello_rtos`)
 
 Вторая цель показывает «магию ОС» поверх того же startup/CMSIS/board-кода:
-несколько независимо работающих процессов, синхронизацию и планирование.
-Используется **scmRTOS v5.2.0** (ядро + порт Cortex-M4F GCC vendored в
-`third_party/scmrtos/`, конфигурация — в `src-rtos/`).
+несколько независимо работающих процессов, синхронизацию и планирование, а
+заодно и прикладную задачу — **ESP32-C3 работает интернет-шлюзом**. Четвёртый
+процесс поднимает модуль по AT-командам, входит в точку доступа и держит мини
+HTTP-сервер; страница сервера управляет светодиодом D2. Используется
+**scmRTOS v5.2.0** (ядро + порт Cortex-M4F GCC vendored в `third_party/scmrtos/`,
+конфигурация — в `src-rtos/`).
 
-Три процесса (в порядке убывания приоритета; `pr0` — наивысший):
+Четыре процесса (в порядке убывания приоритета; `pr0` — наивысший):
 
 | Процесс | Приоритет | Что делает |
 | --- | --- | --- |
-| `led-1hz`  | `pr0` | ждёт событие `timer_event` (1 Гц из ISR SysTick), мигает PD13 и печатает `[1hz ]` |
-| `tick-500ms` | `pr1` | `OS::sleep(500)`, затем выставляет event flag `tick_event` (процесс → процесс) |
-| `console`  | `pr2` | ждёт `tick_event`, мигает PD12 и печатает `[hb  ]` |
+| `TProcLed` | `pr0` | ждёт событие `timer_event` (1 Гц из ISR SysTick) и переключает индикатор таймера на PD14 |
+| `TProcTick` | `pr1` | `OS::sleep(500)`, затем выставляет event flag `tick_event` (процесс → процесс) |
+| `TProcConsole` | `pr2` | ждёт `tick_event` и переключает heartbeat-светодиод **D1** на PD12 |
+| `TProcEsp` | `pr3` | ведёт AT-линию с ESP32-C3 по USART3, входит в WiFi и обслуживает HTTP-запросы, управляя светодиодом **D2** на PA1 |
 
 Продемонстрированные механизмы ОС:
 
-* **приоритеты и вытеснение** — три процесса с разными приоритетами;
+* **приоритеты и вытеснение** — четыре процесса с разными приоритетами;
 * **`OS::sleep()`** — кооперативные паузы вместо busy-wait;
 * **event flags** — `tick_event` (процесс→процесс) и `timer_event`
   (ISR→процесс, через `signal_isr()`);
-* **mutex** — `uart_mutex` сериализует `printf()` из двух процессов,
-  чтобы строки не перемешивались;
+* **mutex** — `uart_mutex` сериализует `printf()`, чтобы строки из разных
+  мест не перемешивались;
 * **system timer hook** — `OS::system_timer_user_hook()` делит 1 кГц SysTick
   до 1 Гц;
 * **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`,
@@ -231,33 +230,35 @@ D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe -f interface/stlink.cfg -f targe
 > `OS::sleep()` / event flags. `board_init()` по-прежнему настраивает часы,
 > GPIO и USART2.
 
-Ожидаемый вывод в терминал (115200 8N1), строки двух «печатающих» процессов
-чередуются под защитой mutex:
+Ожидаемый вывод в терминал (115200 8N1): приветственный баннер, затем
+служебные строки процесса `TProcEsp` — статус AT-линии, вход в WiFi, адрес
+сервера и приём HTTP-запросов:
 
 ```text
 scmRTOS demo on STM32F407VG @ 168 MHz
-pr0=1Hz timer LED, pr1=500ms ticker, pr2=console
-[hb  ] beat = 1, tick = 500
-[1hz ] second = 1
-[hb  ] beat = 2, tick = 1000
-[hb  ] beat = 3, tick = 1500
-[1hz ] second = 2
+pr0=timer LED, pr1=ticker, pr2=heartbeat LED, pr3=esp-at
+[esp ] AT -> OK (link up, 1 tries)
+[esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
+[esp ] HTTP server on http://192.168.1.42/ (port 80)
+[esp ] GET / -> served
+[esp ] GET /api/led/toggle -> served
 ...
 ```
 
-Светодиоды: **PD13** (LD4, оранжевый) мигает 1 Гц — его ведёт событие из ISR
-таймера; **PD12** (LD3, зелёный) переключается ~2 Гц — от 500 мс «heartbeat».
-Разные частоты наглядно подтверждают, что работают оба источника событий.
+Светодиоды на этой плате: **D1** (PD12) мигает ~2 Гц от 500 мс «heartbeat» —
+его видно; **D2** (PA1, схема sink — активный низкий уровень) зажигается и
+гаснет со страницы HTTP-сервера. Индикаторы таймера (PD14) и состояния
+AT-линии (PD15) разведены на порты GPIOD, но физически светодиодов на них нет.
 
-Размер (Debug, проверено): FLASH ≈ 7.3 КБ (0.70 %), RAM ≈ 5.9 КБ (4.47 %) —
-примерно +1.7 КБ flash и +2.9 КБ RAM к bare-metal (стеки трёх процессов
-1024+256+1024 Б, стек idle и данные ядра).
+Размер (Debug, проверено): FLASH ≈ 46 КБ (4.4 %), RAM ≈ 11 КБ (8.4 %).
+Стеки процессов — 1024+256+1024+4096 Б (`TProcLed`/`TProcTick`/`TProcConsole`/
+`TProcEsp`), плюс embedded-страница и картинка-маскот в FLASH.
 
 ### Прошивка `hello_rtos`
 
 ```bat
 REM OpenOCD
-D:\tools\xpack-openocd-0.12.0-7\bin\openocd.exe -f interface/stlink.cfg -f target/stm32f4x.cfg ^
+<путь к openocd.exe> -f interface/stlink.cfg -f target/stm32f4x.cfg ^
         -c "program build/debug/hello_rtos.elf verify reset exit"
 
 REM STM32CubeProgrammer CLI

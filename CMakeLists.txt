@@ -37,7 +37,7 @@ function(configure_fw_target name)
     ${CMAKE_CURRENT_SOURCE_DIR}/src
   )
 
-  # HSE_VALUE: 8 MHz crystal on the STM32F4-Discovery board.
+  # HSE_VALUE: 8 MHz crystal on the STM32F4xx board.
   target_compile_definitions(${name} PRIVATE
     STM32F4XX
     HSE_VALUE=8000000U
@@ -135,6 +135,37 @@ target_include_directories(hello_rtos PRIVATE
 # That is benign on Cortex-M (no MMU/NX; flash is not writable at runtime), so
 # silence just this warning for the RTOS image.
 target_link_options(hello_rtos PRIVATE -Wl,--no-warn-rwx-segments)
+
+#------------------------------------------------------------------------------
+# WiFi credentials for the ESP32-C3 gateway (hello_rtos only).
+#
+# These must never be committed. Supply them out-of-band, exactly like the
+# toolchain paths, and they are baked in as compile-time string literals:
+#   * CMakeUserPresets.json -> "environment": { "WIFI_SSID": ..., "WIFI_PASS": ... }
+#   * .env read by CLion     -> WIFI_SSID / WIFI_PASS
+#   * configure line         -> -DWIFI_SSID=... -DWIFI_PASS=...
+# The committed CMakePresets.json forwards $env{WIFI_SSID}/$env{WIFI_PASS} into
+# the cache. When a value is empty the source keeps its placeholder fallback.
+#------------------------------------------------------------------------------
+set(WIFI_SSID "" CACHE STRING "ESP32-C3 access point SSID (empty = placeholder)")
+set(WIFI_PASS "" CACHE STRING "ESP32-C3 access point password (empty = placeholder)")
+if(WIFI_SSID STREQUAL "" AND NOT "$ENV{WIFI_SSID}" STREQUAL "")
+  set(WIFI_SSID "$ENV{WIFI_SSID}")
+endif()
+if(WIFI_PASS STREQUAL "" AND NOT "$ENV{WIFI_PASS}" STREQUAL "")
+  set(WIFI_PASS "$ENV{WIFI_PASS}")
+endif()
+
+if(NOT WIFI_SSID STREQUAL "")
+  string(REPLACE "\\" "\\\\" _ssid "${WIFI_SSID}")
+  string(REPLACE "\"" "\\\"" _ssid "${_ssid}")
+  target_compile_definitions(hello_rtos PRIVATE WIFI_SSID_STRING="${_ssid}")
+endif()
+if(NOT WIFI_PASS STREQUAL "")
+  string(REPLACE "\\" "\\\\" _pass "${WIFI_PASS}")
+  string(REPLACE "\"" "\\\"" _pass "${_pass}")
+  target_compile_definitions(hello_rtos PRIVATE WIFI_PASS_STRING="${_pass}")
+endif()
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.
