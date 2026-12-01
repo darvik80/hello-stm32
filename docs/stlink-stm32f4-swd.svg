@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960">
+  <defs>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="960" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      ST-Link → STM32F4: подключение по SWD
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      4 обязательных провода + NRST/SWO по желанию. Cortex-M4, STM32F407VG (Discovery или своя плата).
+    </text>
+
+    <!-- ================= ST-Link card ================= -->
+    <rect x="60" y="140" width="360" height="530" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 60 154 Q 60 140 74 140 L 406 140 Q 420 140 420 154 L 420 196 L 60 196 Z" fill="#1d4ed8"/>
+    <text x="84" y="170" font-size="22" font-weight="700" fill="#ffffff">ST-LINK V2 / V3</text>
+    <text x="84" y="188" font-size="13" fill="#dbeafe">4-контактный клон; номера 20-pin — в памятке</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="402" y="266">3.3V</text>
+      <text x="402" y="336">SWDIO</text>
+      <text x="402" y="406">SWCLK</text>
+      <text x="402" y="476">GND</text>
+      <text x="402" y="546">RST / NRST</text>
+      <text x="402" y="616" fill="#94a3b8">SWO (опц.)</text>
+    </g>
+
+    <!-- ================= STM32F4 card ================= -->
+    <rect x="1080" y="140" width="360" height="560" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 1080 154 Q 1080 140 1094 140 L 1426 140 Q 1440 140 1440 154 L 1440 196 L 1080 196 Z" fill="#047857"/>
+    <text x="1104" y="170" font-size="22" font-weight="700" fill="#ffffff">STM32F4xx</text>
+    <text x="1104" y="188" font-size="13" fill="#d1fae5">STM32F407VG · Cortex-M4</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a">
+      <text x="1098" y="266">3V3</text>
+      <text x="1098" y="336">PA13 — SWDIO</text>
+      <text x="1098" y="406">PA14 — SWCLK</text>
+      <text x="1098" y="476">GND</text>
+      <text x="1098" y="546">NRST</text>
+      <text x="1098" y="616" fill="#94a3b8">PB3 — SWO (опц.)</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="1098" y="286">опорное напряжение / питание</text>
+      <text x="1098" y="356">JTMS, двунаправленный</text>
+      <text x="1098" y="426">JTCK, такт от ST-Link</text>
+      <text x="1098" y="566">сброс, активный низкий</text>
+      <text x="1098" y="636">trace-вывод, не обязателен</text>
+    </g>
+
+    <!-- ================= wires ================= -->
+    <!-- 3.3V -->
+    <line x1="420" y1="260" x2="1080" y2="260" stroke="#dc2626" stroke-width="3" stroke-dasharray="9 7"/>
+    <circle cx="420" cy="260" r="6" fill="#ffffff" stroke="#dc2626" stroke-width="2.5"/>
+    <circle cx="1080" cy="260" r="6" fill="#ffffff" stroke="#dc2626" stroke-width="2.5"/>
+    <text x="750" y="248" text-anchor="middle" font-size="16" font-weight="700" fill="#dc2626">
+      3.3V / VTref — опора (см. памятку)
+    </text>
+
+    <!-- SWDIO -->
+    <line x1="420" y1="330" x2="1080" y2="330" stroke="#2563eb" stroke-width="3.5"/>
+    <circle cx="420" cy="330" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
+    <circle cx="1080" cy="330" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
+    <text x="750" y="318" text-anchor="middle" font-size="16" font-weight="700" fill="#2563eb">
+      SWDIO ↔ PA13
+    </text>
+
+    <!-- SWCLK -->
+    <line x1="420" y1="400" x2="1080" y2="400" stroke="#16a34a" stroke-width="3.5" marker-end="url(#arrowGreen)"/>
+    <circle cx="420" cy="400" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
+    <circle cx="1080" cy="400" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
+    <text x="750" y="388" text-anchor="middle" font-size="16" font-weight="700" fill="#16a34a">
+      SWCLK → PA14
+    </text>
+
+    <!-- GND -->
+    <line x1="420" y1="470" x2="1080" y2="470" stroke="#0f172a" stroke-width="4.5"/>
+    <circle cx="420" cy="470" r="6" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+    <circle cx="1080" cy="470" r="6" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+    <text x="750" y="458" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">
+      GND — обязателен
+    </text>
+
+    <!-- NRST -->
+    <line x1="420" y1="540" x2="1080" y2="540" stroke="#9333ea" stroke-width="3" stroke-dasharray="9 7"/>
+    <circle cx="420" cy="540" r="6" fill="#ffffff" stroke="#9333ea" stroke-width="2.5"/>
+    <circle cx="1080" cy="540" r="6" fill="#ffffff" stroke="#9333ea" stroke-width="2.5"/>
+    <text x="750" y="528" text-anchor="middle" font-size="16" font-weight="700" fill="#9333ea">
+      NRST — опционально, «connect under reset»
+    </text>
+
+    <!-- SWO -->
+    <line x1="420" y1="610" x2="1080" y2="610" stroke="#ea580c" stroke-width="2.5" stroke-dasharray="6 7" opacity="0.6"/>
+    <circle cx="420" cy="610" r="6" fill="#ffffff" stroke="#ea580c" stroke-width="2" opacity="0.7"/>
+    <circle cx="1080" cy="610" r="6" fill="#ffffff" stroke="#ea580c" stroke-width="2" opacity="0.7"/>
+    <text x="750" y="598" text-anchor="middle" font-size="16" font-weight="600" fill="#ea580c" opacity="0.75">
+      SWO — только для trace
+    </text>
+
+    <!-- ================= memo ================= -->
+    <rect x="60" y="716" width="1380" height="204" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="88" y="754" font-size="20" font-weight="700" fill="#0f172a">Памятка</text>
+
+    <g font-size="15" fill="#334155">
+      <text x="88" y="790">• Обязательный минимум: GND + SWDIO (PA13) + SWCLK (PA14).</text>
+      <text x="88" y="820">• 3.3V у клона — выход: питай плату, только если она не запитана иначе.</text>
+      <text x="88" y="850">   На 20-pin VTref (pin 1) — это вход опорного напряжения.</text>
+      <text x="88" y="880">• NRST помогает, если MCU в sleep, заблокирован или сразу после сброса.</text>
+      <text x="88" y="910">• SWO (PB3) нужен только для trace, прошивка работает без него.</text>
+
+      <text x="790" y="790">• 20-pin ST-Link: 1 VTref, 7 SWDIO, 9 SWCLK, 13 SWO,</text>
+      <text x="806" y="814">15 nRESET, GND = 4 / 6 / 8 / 10 / 12.</text>
+      <text x="790" y="844">• STM32F4-Discovery: ST-Link уже на плате и подключён к MCU —</text>
+      <text x="806" y="868">провода не нужны. VCP — это USART2: PA2 (TX) → RX, PA3 (RX) ← TX.</text>
+      <text x="790" y="898">• Общий GND обязателен, провода ≤ 15 см. 5 В на 3.3 В не подавать.</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,129 @@
+#ifndef ESP_AT_H
+#define ESP_AT_H
+
+#include <cstddef>
+#include <cstdint>
+
+/**
+ * @brief Hardware-free ESP-AT response model.
+ *
+ * Byte-stream line assembly, command framing and response classification. Free
+ * of registers, the OS and the heap, so the exact same code runs in the host
+ * unit tests; the USART transport lives in esp_uart.*.
+ */
+namespace esp_at {
+
+/** @brief Result categories produced by classify(). */
+enum class Kind : uint8_t {
+    Other,          ///< Anything not matched below.
+    Ok,             ///< "OK"
+    Error,          ///< "ERROR"
+    Prompt,         ///< "> " data-send prompt
+    WifiConnected,  ///< "WIFI CONNECTED"
+    WifiGotIP,      ///< "WIFI GOT IP"
+    CwJap,          ///< "+CWJAP:<n>" (n == 0 means success)
+    CipStart,       ///< "+CIPSTART:<...>"
+    Ipd,            ///< "+IPD,<...>:<data>"
+    Connect,        ///< "CONNECT,<id>" - a server connection opened
+    Closed,         ///< "CLOSED,<id>" - a server connection closed
+};
+
+/** @brief One completed response line, a view into the Assembler buffer. */
+struct Line {
+    const char* data;  ///< First byte of the line.
+    uint16_t    len;   ///< Length in bytes, excluding the CRLF terminator.
+};
+
+/**
+ * @brief Fixed-capacity ESP-AT line assembler.
+ *
+ * ESP-AT terminates every result line with CRLF and separates them with blank
+ * lines, which are skipped.
+ */
+class Assembler {
+public:
+    static const uint16_t kCapacity = 160;  ///< Maximum stored line length.
+
+    /** @brief Drop any partially assembled line. */
+    void reset() { n_ = 0; }
+
+    /** @brief Bytes buffered for the line currently in progress. */
+    uint16_t pending() const { return n_; }
+
+    /**
+     * @brief Consume one byte from the response stream.
+     * @param[in]  c    Byte to feed.
+     * @param[out] out  Populated when a non-empty line is ready.
+     * @return true when a line is ready in @p out; the referenced storage stays
+     *         valid only until the next feed()/reset().
+     */
+    bool feed(char c, Line& out);
+
+private:
+    char     buf_[kCapacity];
+    uint16_t n_ = 0;
+};
+
+/**
+ * @brief Classify a completed line.
+ * @param[in]  line  Line to inspect.
+ * @param[out] arg   Optional: numeric value of +CWJAP:<n>, otherwise -1.
+ * @return The line's category.
+ */
+Kind classify(const Line& line, int* arg = nullptr);
+
+/**
+ * @brief Frame a command as "<cmd>\r\n" into @p dst.
+ * @param[in]  cmd      Command text.
+ * @param[out] dst      Destination buffer.
+ * @param[in]  dst_cap  Capacity of @p dst.
+ * @return Framed byte count, or 0 when the command does not fit.
+ */
+uint16_t frame(const char* cmd, char* dst, uint16_t dst_cap);
+
+/**
+ * @brief Test whether a line begins with an ASCII prefix.
+ * @param[in] line    Line to inspect.
+ * @param[in] prefix  Bytes the line must start with.
+ * @return true when the first strlen(prefix) bytes match.
+ */
+bool starts_with(const Line& line, const char* prefix);
+
+/** @brief One parsed "+IPD,<id>,<len>:<payload...>" header. */
+struct Ipd {
+    int         conn_id;      ///< Connection id (mux mode); 0 when absent.
+    uint16_t    len;          ///< Total payload length the module will send.
+    const char* payload;      ///< Payload bytes present on this line.
+    uint16_t    payload_len;  ///< How many payload bytes this line holds.
+};
+
+/**
+ * @brief Parse a "+IPD," line into its header and the payload on this line.
+ *
+ * Accepts both the mux form "+IPD,<id>,<len>:..." and the single-connection form
+ * "+IPD,<len>:...". The payload view may be shorter than @c len when the data is
+ * spread over more lines; the request line that matters arrives on this one.
+ *
+ * @param[in]  line  A line classified as Kind::Ipd.
+ * @param[out] out   Filled on success.
+ * @return true when the line is a well-formed +IPD header.
+ */
+bool parse_ipd(const Line& line, Ipd& out);
+
+/**
+ * @brief Extract the target path from an HTTP request line.
+ *
+ * Recognises only "GET <path> HTTP/..." ; other methods fail. The path is copied
+ * NUL-terminated, truncated to fit, without query-string stripping.
+ *
+ * @param[in]  data     Bytes of the request line.
+ * @param[in]  len      Number of valid bytes at @p data.
+ * @param[out] out      Destination for the path.
+ * @param[in]  out_cap  Capacity of @p out.
+ * @return true when the line is a GET and a path was extracted.
+ */
+bool http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap);
+
+} // namespace esp_at
+
+#endif

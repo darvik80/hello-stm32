@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "stm32-debug",
+      "displayName": "STM32F407 · Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ARM_GNU_TOOLCHAIN_PATH": "$ENV{ARM_GNU_TOOLCHAIN_PATH}",
+        "OPENOCD_PATH": "$ENV{OPENOCD_PATH}"
+      }
+    },
+    {
+      "name": "stm32-release",
+      "inherits": "stm32-debug",
+      "displayName": "STM32F407 · Release",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "stm32-debug", "configurePreset": "stm32-debug" },
+    { "name": "stm32-release", "configurePreset": "stm32-release" }
+  ]
+}

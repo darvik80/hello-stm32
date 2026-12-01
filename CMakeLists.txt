@@ -1,0 +1,198 @@
+cmake_minimum_required(VERSION 3.21)
+
+if(NOT CMAKE_TOOLCHAIN_FILE)
+  message(FATAL_ERROR
+    "Configure through CMakePresets.json or pass "
+    "-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake")
+endif()
+
+project(hello_stm32f4 LANGUAGES C CXX ASM)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
+endif()
+
+set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32F407VG.ld)
+
+if(NOT CMAKE_OBJCOPY)
+  find_program(CMAKE_OBJCOPY arm-none-eabi-objcopy REQUIRED)
+endif()
+if(NOT CMAKE_SIZE)
+  find_program(CMAKE_SIZE arm-none-eabi-size REQUIRED)
+endif()
+
+# Common setup shared by every firmware executable in this project:
+# ELF suffix, CMSIS/board includes, chip defines, warnings, link script and
+# the .hex/.bin/size post-build step.
+function(configure_fw_target name)
+  set_target_properties(${name} PROPERTIES SUFFIX ".elf")
+
+  target_include_directories(${name} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmsis
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+
+  # HSE_VALUE: 8 MHz crystal on the STM32F4-Discovery board.
+  target_compile_definitions(${name} PRIVATE
+    STM32F4XX
+    HSE_VALUE=8000000U
+  )
+
+  target_compile_options(${name} PRIVATE
+    -Wall
+    -Wextra
+    -Wshadow
+    -ffunction-sections
+    -fdata-sections
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-register>
+    $<$<CONFIG:Debug>:-Og>
+    $<$<CONFIG:Debug>:-g3>
+    $<$<CONFIG:Release>:-O2>
+    $<$<CONFIG:Release>:-g>
+  )
+
+  target_link_options(${name} PRIVATE
+    -T${LINKER_SCRIPT}
+    -nostartfiles
+    -Wl,--gc-sections
+    -Wl,--print-memory-usage
+    -Wl,-Map=${CMAKE_BINARY_DIR}/${name}.map
+    -specs=nano.specs
+    -specs=nosys.specs
+  )
+
+  add_custom_command(TARGET ${name} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O ihex
+            $<TARGET_FILE:${name}>
+            $<TARGET_FILE_DIR:${name}>/${name}.hex
+    COMMAND ${CMAKE_OBJCOPY} -O binary
+            $<TARGET_FILE:${name}>
+            $<TARGET_FILE_DIR:${name}>/${name}.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${name}>
+    COMMENT "Generating ${name}.hex and ${name}.bin"
+    VERBATIM
+  )
+endfunction()
+
+#------------------------------------------------------------------------------
+# Target 1: bare-metal "Hello, world!" (no RTOS)
+#------------------------------------------------------------------------------
+add_executable(hello_stm32f4
+  src/startup.c
+  src/main.cpp
+  src/board.cpp
+  src/retarget.c
+)
+configure_fw_target(hello_stm32f4)
+
+#------------------------------------------------------------------------------
+# Target 2: scmRTOS demo (four cooperating processes)
+#
+#   pr0 led-1hz    - blinks PD13 from a SysTick-hook 1 Hz event flag
+#   pr1 tick-500ms - OS::sleep(500), signals the console process
+#   pr2 console    - blinks PD12 and prints, sharing the UART via a mutex
+#   pr3 esp-at     - ESP32-C3 gateway over USART3 (PC10/PC11); esp_at.* is the
+#                    hardware-free parser (host-tested), esp_uart.* the transport
+#
+# Kernel + Cortex-M4F GCC port are vendored under third_party/scmrtos.
+#------------------------------------------------------------------------------
+set(SCMRTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scmrtos)
+
+add_executable(hello_rtos
+  src/startup.c
+  src/board.cpp
+  src/retarget.c
+  src-rtos/main.cpp
+  src-rtos/esp_at.cpp
+  src-rtos/esp_uart.cpp
+  src-rtos/cat_image.cpp
+  src-rtos/favicon_image.cpp
+  ${SCMRTOS_DIR}/core/os_kernel.cpp
+  ${SCMRTOS_DIR}/core/os_services.cpp
+  ${SCMRTOS_DIR}/core/usrlib.cpp
+  ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target.cpp
+  ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target_asm.S
+)
+configure_fw_target(hello_rtos)
+
+# Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
+target_include_directories(hello_rtos PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos
+  ${SCMRTOS_DIR}/core
+  ${SCMRTOS_DIR}/port/cortex/mx-gcc
+)
+
+# The global OS objects (processes, event flags, mutex, kernel) have C++ static
+# constructors, so this image gets a .init_array table. The linker script keeps
+# it in FLASH, but its write flag makes ld mark that LOAD segment RWE and warn.
+# That is benign on Cortex-M (no MMU/NX; flash is not writable at runtime), so
+# silence just this warning for the RTOS image.
+target_link_options(hello_rtos PRIVATE -Wl,--no-warn-rwx-segments)
+
+#------------------------------------------------------------------------------
+# Optional "build + flash" targets via OpenOCD.
+#
+# Selecting e.g. `flash_hello_rtos` and building it first rebuilds that image
+# (DEPENDS), then programs the board over SWD and resets it. Works the same from
+# CLion (target dropdown -> Build) and from the console:
+#   cmake --build build/debug --target flash_hello_rtos
+#
+# OPENOCD_PATH (from -D or the environment, e.g. a CLion .env) may be EITHER the
+# openocd executable itself OR a directory to search (its bin/ is checked too);
+# with neither set we fall back to `openocd` on PATH. No machine-specific path
+# is hardcoded. If OpenOCD is not found the flash_* targets are not created.
+#------------------------------------------------------------------------------
+set(_openocd_hints "")
+set(_openocd_direct "")
+foreach(_h ${OPENOCD_PATH} "$ENV{OPENOCD_PATH}")
+  if(NOT _h)
+    continue()
+  endif()
+  file(TO_CMAKE_PATH "${_h}" _h)   # normalize backslashes from a Windows .env
+  list(APPEND _openocd_hints "${_h}")
+  # A hint pointing straight at an existing file is the executable itself.
+  if(NOT _openocd_direct AND EXISTS "${_h}" AND NOT IS_DIRECTORY "${_h}")
+    set(_openocd_direct "${_h}")
+  endif()
+endforeach()
+
+if(_openocd_direct)
+  set(OPENOCD_EXECUTABLE "${_openocd_direct}")
+else()
+  find_program(OPENOCD_EXECUTABLE
+    NAMES openocd
+    HINTS ${_openocd_hints}
+    PATH_SUFFIXES bin
+  )
+endif()
+
+if(OPENOCD_EXECUTABLE)
+  message(STATUS "OpenOCD: ${OPENOCD_EXECUTABLE} (flash_* targets enabled)")
+
+  # ST-Link over SWD + STM32F4x target. Override with -DOPENOCD_BOARD_ARGS=...
+  # (semicolon-separated list) for a different probe/board.
+  set(OPENOCD_BOARD_ARGS "-f;interface/stlink.cfg;-f;target/stm32f4x.cfg"
+      CACHE STRING "OpenOCD interface/target arguments used by flash_* targets")
+
+  foreach(fw_target hello_stm32f4 hello_rtos)
+    add_custom_target(flash_${fw_target}
+      COMMAND ${OPENOCD_EXECUTABLE} ${OPENOCD_BOARD_ARGS}
+              -c "program $<TARGET_FILE:${fw_target}> verify reset exit"
+      DEPENDS ${fw_target}
+      USES_TERMINAL
+      COMMENT "Flashing ${fw_target} via OpenOCD"
+      VERBATIM
+    )
+  endforeach()
+else()
+  message(STATUS
+    "OpenOCD not found - flash_* targets disabled. "
+    "Set -DOPENOCD_PATH=<dir containing bin/openocd> or put openocd on PATH.")
+endif()
