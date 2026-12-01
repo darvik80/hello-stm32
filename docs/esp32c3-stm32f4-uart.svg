@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960">
+  <defs>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="960" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      STM32F4xx — контроллер, ESP32-C3 — WiFi-модем. 4 провода, 115200 8N1, без flow control.
+    </text>
+
+    <!-- ================= ESP32-C3 card (left) ================= -->
+    <rect x="60" y="140" width="360" height="470" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 60 154 Q 60 140 74 140 L 406 140 Q 420 140 420 154 L 420 196 L 60 196 Z" fill="#0e7490"/>
+    <text x="84" y="170" font-size="22" font-weight="700" fill="#ffffff">ESP32-C3</text>
+    <text x="84" y="188" font-size="13" fill="#cffafe">модуль с ESP-AT · WiFi-шлюз</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="402" y="256">3V3 / VIN</text>
+      <text x="402" y="346">GPIO20 — RX</text>
+      <text x="402" y="436">GPIO21 — TX</text>
+      <text x="402" y="526">GND</text>
+    </g>
+    <g font-size="13" fill="#64748b" text-anchor="end">
+      <text x="402" y="276">питание модуля</text>
+      <text x="402" y="366">U0RXD, вход</text>
+      <text x="402" y="456">U0TXD, выход</text>
+    </g>
+
+    <!-- ================= STM32F4xx card (right) ================= -->
+    <rect x="1080" y="140" width="360" height="470" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 1080 154 Q 1080 140 1094 140 L 1426 140 Q 1440 140 1440 154 L 1440 196 L 1080 196 Z" fill="#047857"/>
+    <text x="1104" y="170" font-size="22" font-weight="700" fill="#ffffff">STM32F4xx</text>
+    <text x="1104" y="188" font-size="13" fill="#d1fae5">STM32F407VG · USART3</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a">
+      <text x="1098" y="256">3V3</text>
+      <text x="1098" y="346">PC10 — USART3_TX</text>
+      <text x="1098" y="436">PC11 — USART3_RX</text>
+      <text x="1098" y="526">GND</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="1098" y="276">3.3 В от платы</text>
+      <text x="1098" y="366">AF7, выход</text>
+      <text x="1098" y="456">AF7, вход, pull-up</text>
+    </g>
+
+    <!-- ================= wires ================= -->
+    <!-- power 3V3 -->
+    <line x1="420" y1="250" x2="1080" y2="250" stroke="#dc2626" stroke-width="3" stroke-dasharray="9 7"/>
+    <circle cx="420" cy="250" r="6" fill="#ffffff" stroke="#dc2626" stroke-width="2.5"/>
+    <circle cx="1080" cy="250" r="6" fill="#ffffff" stroke="#dc2626" stroke-width="2.5"/>
+    <text x="750" y="238" text-anchor="middle" font-size="16" font-weight="700" fill="#dc2626">
+      питание модуля — см. памятку
+    </text>
+
+    <!-- TX: STM32 PC10 -> ESP GPIO20 -->
+    <line x1="420" y1="340" x2="1080" y2="340" stroke="#2563eb" stroke-width="3.5" marker-start="url(#arrowBlue)"/>
+    <circle cx="420" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
+    <circle cx="1080" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
+    <text x="750" y="328" text-anchor="middle" font-size="16" font-weight="700" fill="#2563eb">
+      PC10 → GPIO20  (STM32 TX → ESP RX)
+    </text>
+
+    <!-- RX: ESP GPIO21 -> STM32 PC11 -->
+    <line x1="420" y1="430" x2="1080" y2="430" stroke="#16a34a" stroke-width="3.5" marker-end="url(#arrowGreen)"/>
+    <circle cx="420" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
+    <circle cx="1080" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
+    <text x="750" y="418" text-anchor="middle" font-size="16" font-weight="700" fill="#16a34a">
+      PC11 ← GPIO21  (ESP TX → STM32 RX)
+    </text>
+
+    <!-- GND -->
+    <line x1="420" y1="520" x2="1080" y2="520" stroke="#0f172a" stroke-width="4.5"/>
+    <circle cx="420" cy="520" r="6" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+    <circle cx="1080" cy="520" r="6" fill="#ffffff" stroke="#0f172a" stroke-width="2.5"/>
+    <text x="750" y="508" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">
+      GND — общий, обязателен
+    </text>
+
+    <!-- ================= memo ================= -->
+    <rect x="60" y="650" width="1380" height="270" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="88" y="688" font-size="20" font-weight="700" fill="#0f172a">Памятка</text>
+
+    <g font-size="15" fill="#334155">
+      <text x="88" y="724">• Обязательный минимум: GND + TX + RX + питание модуля.</text>
+      <text x="88" y="754">• Перекрёст сигналов: TX контроллера → RX модуля,</text>
+      <text x="104" y="778">RX контроллера ← TX модуля.</text>
+      <text x="88" y="808">• 115200 8N1, без flow control — RTS/CTS не подключены.</text>
+      <text x="88" y="838">• STM32 не управляет RST/BOOT модуля: только UART,</text>
+      <text x="104" y="862">прошивка модуля = ESP-AT (команды AT).</text>
+
+      <text x="790" y="724">• STM32-сторона: USART3 = PC10 (TX) / PC11 (RX), AF7.</text>
+      <text x="790" y="754">• ESP32-C3 по умолчанию: UART0 = GPIO21 (TX) / GPIO20 (RX).</text>
+      <text x="790" y="784">• Питание: у Wi-Fi-модуля всплески до ~500 мА — корми от</text>
+      <text x="806" y="808">своего USB или 3V3 с запасом; общий GND обязателен.</text>
+      <text x="790" y="838">• Роль: STM32 — контроллер, ESP32-C3 — шлюз,</text>
+      <text x="806" y="862">сервер на AT+CIPSERVER, HTTP на :80.</text>
+    </g>
+  </g>
+</svg>

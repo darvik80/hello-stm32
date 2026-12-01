@@ -103,7 +103,11 @@ cmake --build --preset stm32-debug --target hello_rtos   # только RTOS-dem
 
 ## Прошивка и проверка
 
-Плата на STM32F4xx, ST-Link подключён по SWD. Любой из вариантов:
+Плата на STM32F4xx, ST-Link подключён по SWD:
+
+![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.png)
+
+Любой из вариантов:
 
 ```bat
 REM STM32CubeProgrammer CLI
@@ -202,6 +206,10 @@ cmake --build build/debug --target flash_hello_stm32f4
 HTTP-сервер; страница сервера управляет светодиодом D2. Используется
 **scmRTOS v5.2.0** (ядро + порт Cortex-M4F GCC vendored в `third_party/scmrtos/`,
 конфигурация — в `src-rtos/`).
+
+Подключение ESP32-C3 к STM32 — четыре провода по USART3 (115200 8N1, без flow control):
+
+![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.png)
 
 Четыре процесса (в порядке убывания приоритета; `pr0` — наивысший):
 

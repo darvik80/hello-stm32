@@ -14,7 +14,7 @@
       ST-Link → STM32F4: подключение по SWD
     </text>
     <text x="60" y="84" font-size="17" fill="#475569">
-      4 обязательных провода + NRST/SWO по желанию. Cortex-M4, STM32F407VG (Discovery или своя плата).
+      4 обязательных провода + NRST/SWO по желанию. Cortex-M4, STM32F4xx (готовая или своя плата).
     </text>
 
     <!-- ================= ST-Link card ================= -->
@@ -116,7 +116,7 @@
 
       <text x="790" y="790">• 20-pin ST-Link: 1 VTref, 7 SWDIO, 9 SWCLK, 13 SWO,</text>
       <text x="806" y="814">15 nRESET, GND = 4 / 6 / 8 / 10 / 12.</text>
-      <text x="790" y="844">• STM32F4-Discovery: ST-Link уже на плате и подключён к MCU —</text>
+      <text x="790" y="844">• Плата со встроенным ST-Link: он уже подключён к MCU —</text>
       <text x="806" y="868">провода не нужны. VCP — это USART2: PA2 (TX) → RX, PA3 (RX) ← TX.</text>
       <text x="790" y="898">• Общий GND обязателен, провода ≤ 15 см. 5 В на 3.3 В не подавать.</text>
     </g>
