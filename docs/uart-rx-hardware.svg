@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1520" viewBox="0 0 1500 1520">
+  <defs>
+    <marker id="arrowRight" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowLeft" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="1520" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      Железо вокруг одного байта: от фронта на PC11 до PendSV
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      Приёмник USART3 на STM32F407VET6: что делает кремний, что включает код и что стоит на плате.
+    </text>
+
+    <!-- ================= band 1: waveform ================= -->
+    <rect x="60" y="110" width="1380" height="330" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="140" font-size="16" font-weight="700" fill="#0f172a">
+      1 · Линия в покое = 1. Кадр 8N1: старт, восемь битов младшим вперёд, стоп
+    </text>
+    <text x="84" y="164" font-size="13" fill="#475569">
+      Пример: байт 0x41 ('A') = 0100 0001, на линии — 1 0 0 0 0 0 1 0, затем стоп.
+    </text>
+    <text x="84" y="196" font-size="11.5" fill="#64748b">
+      бит = 1 / 115200 ≈ 8,68 мкс, кадр ≈ 86,8 мкс
+    </text>
+
+    <!-- bit value labels -->
+    <g font-size="13" font-weight="700" fill="#1d4ed8" text-anchor="middle">
+      <text x="290" y="232">0</text>
+      <text x="390" y="232">1</text>
+      <text x="490" y="232">0</text>
+      <text x="590" y="232">0</text>
+      <text x="690" y="232">0</text>
+      <text x="790" y="232">0</text>
+      <text x="890" y="232">0</text>
+      <text x="990" y="232">1</text>
+      <text x="1090" y="232">0</text>
+      <text x="1190" y="232">1</text>
+    </g>
+
+    <polyline points="100,250 240,250 240,305 340,305 340,250 440,250 440,305 940,305 940,250 1040,250 1040,305 1140,305 1140,250 1380,250"
+              fill="none" stroke="#334155" stroke-width="3" stroke-linejoin="miter"/>
+
+    <!-- sampling points -->
+    <g fill="#dc2626">
+      <circle cx="290" cy="305" r="5"/>
+      <circle cx="390" cy="250" r="5"/>
+      <circle cx="490" cy="305" r="5"/>
+      <circle cx="590" cy="305" r="5"/>
+      <circle cx="690" cy="305" r="5"/>
+      <circle cx="790" cy="305" r="5"/>
+      <circle cx="890" cy="305" r="5"/>
+      <circle cx="990" cy="250" r="5"/>
+      <circle cx="1090" cy="305" r="5"/>
+      <circle cx="1190" cy="250" r="5"/>
+    </g>
+
+    <!-- bit labels -->
+    <g font-size="12.5" fill="#475569" text-anchor="middle">
+      <text x="290" y="345">старт</text>
+      <text x="390" y="345">d0</text>
+      <text x="490" y="345">d1</text>
+      <text x="590" y="345">d2</text>
+      <text x="690" y="345">d3</text>
+      <text x="790" y="345">d4</text>
+      <text x="890" y="345">d5</text>
+      <text x="990" y="345">d6</text>
+      <text x="1090" y="345">d7</text>
+      <text x="1190" y="345">стоп</text>
+      <text x="1310" y="345">покой</text>
+    </g>
+
+    <circle cx="100" cy="386" r="5" fill="#dc2626"/>
+    <text x="114" y="391" font-size="12" fill="#475569">красная точка — момент выборки бита приёмником</text>
+    <text x="84" y="420" font-size="12.5" fill="#475569">
+      Старт-бит — это первый ноль после простоя. По его фронту приёмник запускает свои 16 тактов и привязывает все выборки к этому фронту.
+    </text>
+
+    <!-- ================= band 2: oversampling ================= -->
+    <rect x="60" y="460" width="1380" height="220" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="490" font-size="16" font-weight="700" fill="#0f172a">
+      2 · Внутри бита: 16 тактов, три выборки в середине, голосование 2 из 3
+    </text>
+
+    <!-- one bit cell -->
+    <line x1="140" y1="600" x2="740" y2="600" stroke="#334155" stroke-width="3"/>
+    <g stroke="#cbd5e1" stroke-width="1.5">
+      <line x1="140" y1="560" x2="140" y2="605"/>
+      <line x1="177.5" y1="560" x2="177.5" y2="605"/>
+      <line x1="215" y1="560" x2="215" y2="605"/>
+      <line x1="252.5" y1="560" x2="252.5" y2="605"/>
+      <line x1="290" y1="560" x2="290" y2="605"/>
+      <line x1="327.5" y1="560" x2="327.5" y2="605"/>
+      <line x1="365" y1="560" x2="365" y2="605"/>
+      <line x1="402.5" y1="560" x2="402.5" y2="605"/>
+      <line x1="477.5" y1="560" x2="477.5" y2="605"/>
+      <line x1="515" y1="560" x2="515" y2="605"/>
+      <line x1="552.5" y1="560" x2="552.5" y2="605"/>
+      <line x1="590" y1="560" x2="590" y2="605"/>
+      <line x1="627.5" y1="560" x2="627.5" y2="605"/>
+      <line x1="665" y1="560" x2="665" y2="605"/>
+      <line x1="702.5" y1="560" x2="702.5" y2="605"/>
+      <line x1="740" y1="560" x2="740" y2="605"/>
+    </g>
+    <g stroke="#dc2626" stroke-width="4">
+      <line x1="440" y1="556" x2="440" y2="608"/>
+      <line x1="477.5" y1="556" x2="477.5" y2="608"/>
+      <line x1="515" y1="556" x2="515" y2="608"/>
+    </g>
+    <g fill="#dc2626">
+      <circle cx="440" cy="600" r="5"/>
+      <circle cx="477.5" cy="600" r="5"/>
+      <circle cx="515" cy="600" r="5"/>
+    </g>
+    <text x="140" y="630" font-size="11.5" fill="#94a3b8">фронт</text>
+    <text x="440" y="648" font-size="12" fill="#dc2626" text-anchor="middle">выборки 8, 9, 10</text>
+    <text x="740" y="630" font-size="11.5" fill="#94a3b8" text-anchor="end">16 тактов = 1 бит</text>
+
+    <rect x="780" y="525" width="620" height="140" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="800" y="556" font-size="12.5" fill="#334155">Фронт из 1 в 0 — старт-бит: по нему сбрасывается счётчик тактов.</text>
+    <text x="800" y="586" font-size="12.5" fill="#334155">Выборки идут в 8, 9 и 10-м такте, ближе к середине бита.</text>
+    <text x="800" y="616" font-size="12.5" fill="#334155">Из трёх значений берётся большинство: одиночная помеха не меняет бит.</text>
+    <text x="800" y="646" font-size="12.5" fill="#334155">Период тактов задаёт BRR (USARTDIV); фронты приёмник отслеживает сам.</text>
+
+    <!-- ================= band 3: register to handler ================= -->
+    <rect x="60" y="700" width="1380" height="230" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="732" font-size="16" font-weight="700" fill="#0f172a">
+      3 · От собранного байта до входа в обработчик
+    </text>
+
+    <rect x="84" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="98" y="782" font-size="13" font-weight="700" fill="#155e75">Сдвиговый регистр</text>
+    <text x="98" y="802" font-size="12" fill="#475569">16 тактов на бит</text>
+    <text x="98" y="822" font-size="12" fill="#475569">байт собирается</text>
+    <text x="98" y="842" font-size="12" fill="#475569">внутри USART3</text>
+    <text x="98" y="864" font-size="10.5" fill="#94a3b8">кремний</text>
+
+    <rect x="308" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="322" y="782" font-size="13" font-weight="700" fill="#155e75">DR и флаги</text>
+    <text x="322" y="802" font-size="12" fill="#475569">байт переехал в DR</text>
+    <text x="322" y="822" font-size="12" fill="#475569">RXNE = 1; не прочитали</text>
+    <text x="322" y="842" font-size="12" fill="#475569">до следующего — ORE</text>
+    <text x="322" y="864" font-size="10.5" fill="#94a3b8">кремний</text>
+
+    <rect x="532" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="546" y="782" font-size="13" font-weight="700" fill="#155e75">Запрос IRQ</text>
+    <text x="546" y="802" font-size="12" fill="#475569">RXNEIE = 1 открывает</text>
+    <text x="546" y="822" font-size="12" fill="#475569">вентиль: флаг уходит</text>
+    <text x="546" y="842" font-size="12" fill="#475569">в линию запросов NVIC</text>
+    <text x="546" y="864" font-size="10.5" fill="#94a3b8">вентиль + CR1</text>
+
+    <rect x="756" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="770" y="782" font-size="13" font-weight="700" fill="#155e75">NVIC</text>
+    <text x="770" y="802" font-size="12" fill="#475569">IRQ 39 → pending</text>
+    <text x="770" y="822" font-size="12" fill="#475569">приоритет 14 против</text>
+    <text x="770" y="842" font-size="12" fill="#475569">текущего уровня</text>
+    <text x="770" y="864" font-size="10.5" fill="#94a3b8">кремний</text>
+
+    <rect x="980" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="994" y="782" font-size="13" font-weight="700" fill="#155e75">Таблица векторов</text>
+    <text x="994" y="802" font-size="12" fill="#475569">0x08000000 + 0x40</text>
+    <text x="994" y="822" font-size="12" fill="#475569">+ 4×39 = 0x080000DC</text>
+    <text x="994" y="842" font-size="12" fill="#475569">адрес из startup.c</text>
+    <text x="994" y="864" font-size="10.5" fill="#94a3b8">данные кода</text>
+
+    <rect x="1204" y="752" width="206" height="120" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="1218" y="782" font-size="13" font-weight="700" fill="#155e75">Ядро</text>
+    <text x="1218" y="802" font-size="12" fill="#475569">кадр стека на PSP,</text>
+    <text x="1218" y="822" font-size="12" fill="#475569">PC ← USART3_IRQHandler</text>
+    <text x="1218" y="842" font-size="12" fill="#475569">всё автоматически</text>
+    <text x="1218" y="864" font-size="10.5" fill="#94a3b8">кремний</text>
+
+    <line x1="292" y1="812" x2="304" y2="812" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="516" y1="812" x2="528" y2="812" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="740" y1="812" x2="752" y2="812" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="964" y1="812" x2="976" y2="812" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="1188" y1="812" x2="1200" y2="812" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+
+    <text x="84" y="906" font-size="12.5" fill="#475569">
+      Прерывание случается не на каждый бит, а на каждый собранный байт: RXNE означает «в DR лежит готовый байт».
+    </text>
+
+    <!-- ================= band 4: isr to pendsv ================= -->
+    <rect x="60" y="950" width="1380" height="240" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="982" font-size="16" font-weight="700" fill="#0f172a">
+      4 · Обработчик, флаг события и отложенное переключение процесса
+    </text>
+
+    <rect x="84" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="98" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">USART3_IRQHandler</text>
+    <text x="98" y="1056" font-size="12" fill="#475569">TISRW isr;</text>
+    <text x="98" y="1076" font-size="12" fill="#475569">NestCount++</text>
+    <text x="98" y="1096" font-size="12" fill="#475569">один вход на байт</text>
+    <text x="98" y="1116" font-size="10.5" fill="#94a3b8">main.cpp</text>
+
+    <rect x="308" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="322" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">read + push</text>
+    <text x="322" y="1056" font-size="12" fill="#475569">SR, затем DR:</text>
+    <text x="322" y="1076" font-size="12" fill="#475569">RXNE и ORE сняты</text>
+    <text x="322" y="1096" font-size="12" fill="#475569">кольцо 1024 Б</text>
+    <text x="322" y="1116" font-size="10.5" fill="#94a3b8">uart.cpp, utils/rx_ring.h</text>
+
+    <rect x="532" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="546" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">signal_isr()</text>
+    <text x="546" y="1056" font-size="12" fill="#475569">pr2 становится</text>
+    <text x="546" y="1076" font-size="12" fill="#475569">готовым к запуску</text>
+    <text x="546" y="1096" font-size="12" fill="#475569">TEventFlag</text>
+    <text x="546" y="1116" font-size="10.5" fill="#94a3b8">scmRTOS</text>
+
+    <rect x="756" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="770" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">~TISRW</text>
+    <text x="770" y="1056" font-size="12" fill="#475569">NestCount → 0,</text>
+    <text x="770" y="1076" font-size="12" fill="#475569">sched_isr(): нужен</text>
+    <text x="770" y="1096" font-size="12" fill="#475569">другой процесс?</text>
+    <text x="770" y="1116" font-size="10.5" fill="#94a3b8">scmRTOS</text>
+
+    <rect x="980" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="994" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">PENDSVSET</text>
+    <text x="994" y="1056" font-size="12" fill="#475569">ICSR, бит 28:</text>
+    <text x="994" y="1076" font-size="12" fill="#475569">запись 0x10000000</text>
+    <text x="994" y="1096" font-size="12" fill="#475569">ставит PendSV в очередь</text>
+    <text x="994" y="1116" font-size="10.5" fill="#94a3b8">os_target.h</text>
+
+    <rect x="1204" y="1004" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="1218" y="1034" font-size="12.5" font-weight="700" fill="#5b21b6">PendSV</text>
+    <text x="1218" y="1056" font-size="12" fill="#475569">приоритет 255,</text>
+    <text x="1218" y="1076" font-size="12" fill="#475569">после всех IRQ</text>
+    <text x="1218" y="1096" font-size="12" fill="#475569">R4–R11, затем PSP</text>
+    <text x="1218" y="1116" font-size="10.5" fill="#94a3b8">кремний + asm</text>
+
+    <line x1="292" y1="1066" x2="304" y2="1066" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="516" y1="1066" x2="528" y2="1066" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="740" y1="1066" x2="752" y2="1066" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="964" y1="1066" x2="976" y2="1066" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="1188" y1="1066" x2="1200" y2="1066" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+
+    <text x="84" y="1164" font-size="12.5" fill="#475569">
+      Переключение откладывается до PendSV: обработчик не переключает процесс сам, а только помечает, что его надо выбрать. Поэтому USART3 (14) спокойно прерывает SysTick (254) и не рвёт чужие ISR.
+    </text>
+
+    <!-- ================= band 5: who decides ================= -->
+    <rect x="60" y="1210" width="440" height="260" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="1210" width="12" height="260" rx="6" fill="#ea580c"/>
+    <text x="92" y="1244" font-size="16" font-weight="700" fill="#0f172a">Зашито в кремнии</text>
+    <g font-size="12.5" fill="#334155">
+      <text x="92" y="1274">• 16 тактов на бит; период из USARTDIV</text>
+      <text x="92" y="1298">• сдвиговый регистр, DR, RXNE, ORE, TXE</text>
+      <text x="92" y="1322">• мультиплексор AF7 внутри GPIO:</text>
+      <text x="108" y="1346">PC10/PC11 → USART3, без внешних чипов</text>
+      <text x="92" y="1370">• NVIC: pending-биты, компаратор</text>
+      <text x="108" y="1394">приоритетов, tail-chaining</text>
+      <text x="92" y="1418">• стек кадра исключения и чтение</text>
+      <text x="108" y="1442">вектора из таблицы по VTOR</text>
+    </g>
+
+    <rect x="530" y="1210" width="440" height="260" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="530" y="1210" width="12" height="260" rx="6" fill="#1d4ed8"/>
+    <text x="562" y="1244" font-size="16" font-weight="700" fill="#0f172a">Включено кодом</text>
+    <g font-size="12.5" fill="#334155">
+      <text x="562" y="1274">• RCC: GPIOCEN, USART3EN</text>
+      <text x="562" y="1298">• MODER/OSPEEDR/PUPDR/AFR — через Pin</text>
+      <text x="562" y="1322">• CR1 = TE | RE | RXNEIE | UE</text>
+      <text x="562" y="1346">• BRR = (PCLK + baud/2) / baud</text>
+      <text x="562" y="1370">• NVIC_SetPriority(39, 14) + EnableIRQ</text>
+      <text x="562" y="1394">• таблица векторов — startup.c</text>
+      <text x="562" y="1418">• тело ISR и флаги событий — main.cpp</text>
+      <text x="562" y="1442">• PendSV и сохранение R4–R11 — scmRTOS</text>
+    </g>
+
+    <rect x="1000" y="1210" width="440" height="260" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="1000" y="1210" width="12" height="260" rx="6" fill="#047857"/>
+    <text x="1032" y="1244" font-size="16" font-weight="700" fill="#0f172a">Что стоит на плате</text>
+    <g font-size="12.5" fill="#334155">
+      <text x="1032" y="1274">• USART3: PC10/PC11 напрямую на</text>
+      <text x="1048" y="1298">GPIO20/21 ESP32-C3, 3,3 В, без трансивера</text>
+      <text x="1032" y="1322">• USART2: PA2/PA3 идут в ST-Link,</text>
+      <text x="1048" y="1346">в его мост USB-UART (отдельный чип)</text>
+      <text x="1032" y="1370">• логических микросхем у UART нет:</text>
+      <text x="1048" y="1394">весь приёмник — внутри STM32</text>
+      <text x="1032" y="1418">• pull-up на RX держит линию в 1</text>
+      <text x="1048" y="1442">в простое, чтобы старт-бит был виден</text>
+    </g>
+
+    <text x="60" y="1508" font-size="12.5" fill="#64748b">
+      Потолок линии: 115200 / 10 = 11 520 байт в секунду, то есть не больше ~11,5 тысяч прерываний в секунду — на 168 МГц это дешёвая нагрузка.
+    </text>
+  </g>
+</svg>

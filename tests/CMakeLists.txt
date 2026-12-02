@@ -32,6 +32,7 @@ add_executable(host_tests
   log_stub.cpp
   esp_at_test.cpp
   rx_ring_test.cpp
+  dma_rx_ring_test.cpp
   web_router_test.cpp
   web_server_test.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp_at.cpp

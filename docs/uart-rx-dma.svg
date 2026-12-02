@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1730" viewBox="0 0 1500 1730">
+  <defs>
+    <marker id="arrowRight" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowDown" viewBox="0 0 10 10" refX="5" refY="8"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#047857"/>
+    </marker>
+    <marker id="arrowUp" viewBox="0 0 10 10" refX="5" refY="8"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="1730" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      Приём по DMA: поток пишет в кольцо, прерывание — только на паузе линии
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      USART3 RX (PC11) через DMA1 Stream1 / Channel 4 в круговой буфер DmaRxRing 2 КиБ; будит процесс флаг IDLE, а не RXNE.
+    </text>
+
+    <!-- ================= band 1: byte path ================= -->
+    <rect x="60" y="110" width="1380" height="300" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="142" font-size="16" font-weight="700" fill="#0f172a">
+      1 · Путь байта: те же регистры, другой хозяин переноса
+    </text>
+
+    <rect x="84" y="164" width="206" height="140" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="98" y="194" font-size="13" font-weight="700" fill="#155e75">Линия → DR</text>
+    <text x="98" y="216" font-size="12" fill="#475569">16 тактов на бит,</text>
+    <text x="98" y="236" font-size="12" fill="#475569">выборки 8–9–10,</text>
+    <text x="98" y="256" font-size="12" fill="#475569">кадр 8N1 собран</text>
+    <text x="98" y="276" font-size="12" fill="#475569">RXNE = 1</text>
+    <text x="98" y="296" font-size="10.5" fill="#94a3b8">кремний, как и раньше</text>
+
+    <rect x="308" y="164" width="206" height="140" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="322" y="194" font-size="13" font-weight="700" fill="#1e40af">Вентиль запроса</text>
+    <text x="322" y="216" font-size="12" fill="#475569">CR3.DMAR = 1:</text>
+    <text x="322" y="236" font-size="12" fill="#475569">RXNE теперь</text>
+    <text x="322" y="256" font-size="12" fill="#475569">стучится в DMA,</text>
+    <text x="322" y="276" font-size="12" fill="#475569">а не в NVIC</text>
+    <text x="322" y="296" font-size="10.5" fill="#94a3b8">driver/uart.cpp</text>
+
+    <rect x="532" y="164" width="206" height="140" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="546" y="194" font-size="13" font-weight="700" fill="#155e75">DMA1 Stream1</text>
+    <text x="546" y="216" font-size="12" fill="#475569">Channel 4 —</text>
+    <text x="546" y="236" font-size="12" fill="#475569">фиксированное</text>
+    <text x="546" y="256" font-size="12" fill="#475569">назначение USART3_RX</text>
+    <text x="546" y="276" font-size="12" fill="#475569">DR → память, байт</text>
+    <text x="546" y="296" font-size="10.5" fill="#94a3b8">кремний, RM0090</text>
+
+    <rect x="756" y="164" width="206" height="140" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="770" y="194" font-size="13" font-weight="700" fill="#155e75">Перенос без ядра</text>
+    <text x="770" y="216" font-size="12" fill="#475569">PAR не меняется,</text>
+    <text x="770" y="236" font-size="12" fill="#475569">M0AR += 1,</text>
+    <text x="770" y="256" font-size="12" fill="#475569">NDTR -= 1;</text>
+    <text x="770" y="276" font-size="12" fill="#475569">≈2 такта AHB на байт</text>
+    <text x="770" y="296" font-size="10.5" fill="#94a3b8">ядро спит</text>
+
+    <rect x="980" y="164" width="206" height="140" rx="10" fill="#f0fdf4" stroke="#047857" stroke-width="1.5"/>
+    <text x="994" y="194" font-size="13" font-weight="700" fill="#065f46">Кольцо 2 КиБ</text>
+    <text x="994" y="216" font-size="12" fill="#475569">buf_ в SRAM,</text>
+    <text x="994" y="236" font-size="12" fill="#475569">alignas(4), 2048 = 2¹¹</text>
+    <text x="994" y="256" font-size="12" fill="#475569">пишется по кругу</text>
+    <text x="994" y="276" font-size="12" fill="#475569">без копирования</text>
+    <text x="994" y="296" font-size="10.5" fill="#94a3b8">utils/dma_rx_ring.h</text>
+
+    <rect x="1204" y="164" width="206" height="140" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="1218" y="194" font-size="13" font-weight="700" fill="#5b21b6">IDLE → sync</text>
+    <text x="1218" y="216" font-size="12" fill="#475569">пауза в линии</text>
+    <text x="1218" y="236" font-size="12" fill="#475569">поднимает IRQ 39,</text>
+    <text x="1218" y="256" font-size="12" fill="#475569">head сдвигается</text>
+    <text x="1218" y="276" font-size="12" fill="#475569">по NDTR</text>
+    <text x="1218" y="296" font-size="10.5" fill="#94a3b8">esp_uart.cpp</text>
+
+    <line x1="292" y1="234" x2="304" y2="234" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="516" y1="234" x2="528" y2="234" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="740" y1="234" x2="752" y2="234" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="964" y1="234" x2="976" y2="234" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="1188" y1="234" x2="1200" y2="234" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+
+    <text x="84" y="336" font-size="12.5" fill="#475569">
+      Картинка «Interrupt» отличается только средним звеном: там вместо DMAR стоит RXNEIE, и шаги «прочитать DR → положить в буфер»
+    </text>
+    <text x="84" y="358" font-size="12.5" fill="#475569">
+      выполняет ядро внутри обработчика. Кольцо при этом другое — RxRing на 1024 Б, куда пишет ISR.
+    </text>
+    <text x="84" y="390" font-size="12.5" fill="#64748b">
+      DMAMUX, как на H7, здесь нет: на F407 пара «поток + канал» задаётся таблицей из reference manual и выбирается числом в CR.
+    </text>
+
+    <!-- ================= band 2: stream registers ================= -->
+    <rect x="60" y="440" width="1380" height="280" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="472" font-size="16" font-weight="700" fill="#0f172a">
+      2 · Что ставит init_dma() и start_dma()
+    </text>
+
+    <rect x="84" y="492" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="100" y="520" font-size="13" font-weight="700" fill="#1e40af">CR = CHSEL(4) | MINC | CIRC | EN</text>
+    <text x="100" y="546" font-size="12" fill="#475569">Канал 4 зашит в CHSEL (биты 27:25), память</text>
+    <text x="100" y="566" font-size="12" fill="#475569">инкрементируется, по нулю NDTR возврат в начало.</text>
+    <text x="100" y="586" font-size="12" fill="#475569">Битов прерываний потока (TCIE/HTIE/TEIE) нет.</text>
+
+    <rect x="536" y="492" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="552" y="520" font-size="13" font-weight="700" fill="#1e40af">PAR = &amp;USART3-&gt;DR</text>
+    <text x="552" y="546" font-size="12" fill="#475569">Адрес периферии постоянный — без MINC он</text>
+    <text x="552" y="566" font-size="12" fill="#475569">и не меняется. Каждый запрос потока читает</text>
+    <text x="552" y="586" font-size="12" fill="#475569">DR, чем снимает RXNE.</text>
+
+    <rect x="988" y="492" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="1004" y="520" font-size="13" font-weight="700" fill="#1e40af">M0AR = dma_rx_.buffer()</text>
+    <text x="1004" y="546" font-size="12" fill="#475569">Начало кольца наружу, NDTR = 2048.</text>
+    <text x="1004" y="566" font-size="12" fill="#475569">CR и PAR пишутся до запуска: EN нельзя</text>
+    <text x="1004" y="586" font-size="12" fill="#475569">менять на активном потоке, stop_dma() ждёт сброса.</text>
+
+    <rect x="84" y="606" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="100" y="634" font-size="13" font-weight="700" fill="#1e40af">NDTR — единственный счётчик</text>
+    <text x="100" y="660" font-size="12" fill="#475569">Остаётся байтов до конца круга. Позиция</text>
+    <text x="100" y="680" font-size="12" fill="#475569">записи: pos = (2048 − NDTR) mod 2048.</text>
+    <text x="100" y="700" font-size="12" fill="#475569">После CIRC-возврата снова 2048.</text>
+
+    <rect x="536" y="606" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="552" y="634" font-size="13" font-weight="700" fill="#1e40af">LISR.TCIF1 — «ровно один круг»</text>
+    <text x="552" y="660" font-size="12" fill="#475569">Флаг читается в sync_dma() как признак полного</text>
+    <text x="552" y="680" font-size="12" fill="#475569">оборота, затем сбрасывается пачкой: LIFCR =</text>
+    <text x="552" y="700" font-size="12" fill="#475569">CTCIF1 | CHTIF1 | CTEIF1 | CDMEIF1 | CFEIF1.</text>
+
+    <rect x="988" y="606" width="428" height="100" rx="10" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="1004" y="634" font-size="13" font-weight="700" fill="#1e40af">Разрешения</text>
+    <text x="1004" y="660" font-size="12" fill="#475569">RCC_AHB1ENR |= DMA1EN (только в DMA-режиме),</text>
+    <text x="1004" y="680" font-size="12" fill="#475569">CR1 = TE | RE | IDLEIE | UE, CR3 = DMAR.</text>
+    <text x="1004" y="700" font-size="12" fill="#475569">NVIC IRQ 39 с приоритетом 14 — общий для обоих режимов.</text>
+
+    <!-- ================= band 3: ring and indexes ================= -->
+    <rect x="60" y="750" width="1380" height="360" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="782" font-size="16" font-weight="700" fill="#0f172a">
+      3 · Кольцо: писатель — аппаратный указатель, читатель — процесс
+    </text>
+
+    <!-- write pointer label -->
+    <text x="673" y="806" font-size="12.5" font-weight="700" fill="#047857" text-anchor="middle">DMA пишет сюда: pos = 2048 − NDTR</text>
+    <line x1="673" y1="812" x2="673" y2="826" stroke="#047857" stroke-width="2.5" marker-end="url(#arrowDown)"/>
+
+    <!-- buffer bar -->
+    <rect x="120" y="830" width="304" height="54" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.5"/>
+    <rect x="424" y="830" width="249" height="54" fill="#dcfce7" stroke="#047857" stroke-width="1.5"/>
+    <rect x="673" y="830" width="707" height="54" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+    <text x="272" y="862" font-size="12" fill="#475569" text-anchor="middle">прочитано pr2</text>
+    <text x="548" y="862" font-size="12" font-weight="700" fill="#065f46" text-anchor="middle">готово к чтению</text>
+    <text x="1026" y="862" font-size="12" fill="#475569" text-anchor="middle">свободно — сюда пишет поток</text>
+
+    <!-- read pointer label -->
+    <line x1="424" y1="906" x2="424" y2="888" stroke="#1d4ed8" stroke-width="2.5" marker-end="url(#arrowUp)"/>
+    <text x="424" y="922" font-size="12.5" font-weight="700" fill="#1e40af" text-anchor="middle">tail читает pop()</text>
+
+    <!-- scale -->
+    <g font-size="11" fill="#94a3b8" text-anchor="middle">
+      <text x="120" y="900">0</text>
+      <text x="1380" y="900">2047</text>
+    </g>
+
+    <!-- math cards -->
+    <rect x="84" y="940" width="428" height="140" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+    <text x="100" y="968" font-size="13" font-weight="700" fill="#065f46">delta из двух pos</text>
+    <text x="100" y="994" font-size="12" fill="#334155">pos = (2048 − NDTR) &amp; 2047</text>
+    <text x="100" y="1014" font-size="12" fill="#334155">delta = (pos − pos_prev) &amp; 2047</text>
+    <text x="100" y="1034" font-size="12" fill="#334155">head += delta</text>
+    <text x="100" y="1058" font-size="12" fill="#475569">head и tail — монотонные счётчики, поэтому</text>
+    <text x="100" y="1074" font-size="12" fill="#475569">занято = head − tail, без индексов по модулю.</text>
+
+    <rect x="536" y="940" width="428" height="140" rx="10" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+    <text x="552" y="968" font-size="13" font-weight="700" fill="#065f46">Ровный полный оборот</text>
+    <text x="552" y="994" font-size="12" fill="#334155">delta = 0 обычно значит «новых байт нет».</text>
+    <text x="552" y="1014" font-size="12" fill="#334155">Но если между sync поток сделал ровно</text>
+    <text x="552" y="1034" font-size="12" fill="#334155">2048 байт, pos снова тот же — и TCIF1</text>
+    <text x="552" y="1054" font-size="12" fill="#334155">говорит «круг был»: delta = 2048.</text>
+    <text x="552" y="1074" font-size="12" fill="#475569">Без этого флага пачка терялась бы молча.</text>
+
+    <rect x="988" y="940" width="428" height="140" rx="10" fill="#ffffff" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="1004" y="968" font-size="13" font-weight="700" fill="#991b1b">Перезапись вместо блокировки</text>
+    <text x="1004" y="994" font-size="12" fill="#334155">Поток не ждёт читателя: отстал на круг —</text>
+    <text x="1004" y="1014" font-size="12" fill="#334155">старые байты уже затёрты.</text>
+    <text x="1004" y="1038" font-size="12" fill="#334155">pop() видит head − tail &gt; 2048, отбрасывает</text>
+    <text x="1004" y="1058" font-size="12" fill="#334155">хвост и растит dropped();</text>
+    <text x="1004" y="1074" font-size="12" fill="#475569">счётчик виден через EspUart::rx_dropped().</text>
+
+    <!-- ================= band 4: one burst ================= -->
+    <rect x="60" y="1140" width="1380" height="250" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="1172" font-size="16" font-weight="700" fill="#0f172a">
+      4 · Один оборот: от паузы на линии до pop()
+    </text>
+
+    <rect x="84" y="1194" width="206" height="124" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
+    <text x="98" y="1224" font-size="12.5" font-weight="700" fill="#155e75">Линия молчит</text>
+    <text x="98" y="1246" font-size="12" fill="#475569">≥ 1 кадра в 1</text>
+    <text x="98" y="1266" font-size="12" fill="#475569">→ SR.IDLE = 1</text>
+    <text x="98" y="1286" font-size="12" fill="#475569">байты уже в памяти</text>
+    <text x="98" y="1306" font-size="10.5" fill="#94a3b8">кремний</text>
+
+    <rect x="308" y="1194" width="206" height="124" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
+    <text x="322" y="1224" font-size="12.5" font-weight="700" fill="#1e40af">IDLEIE</text>
+    <text x="322" y="1246" font-size="12" fill="#475569">вентиль из CR1</text>
+    <text x="322" y="1266" font-size="12" fill="#475569">IRQ 39 → pending</text>
+    <text x="322" y="1286" font-size="12" fill="#475569">приоритет 14</text>
+    <text x="322" y="1306" font-size="10.5" fill="#94a3b8">вентиль + NVIC</text>
+
+    <rect x="532" y="1194" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="546" y="1224" font-size="12.5" font-weight="700" fill="#5b21b6">ISR</text>
+    <text x="546" y="1246" font-size="12" fill="#475569">TISRW isr;</text>
+    <text x="546" y="1266" font-size="12" fill="#475569">handle_rx_isr()</text>
+    <text x="546" y="1286" font-size="12" fill="#475569">чтение DR снимает</text>
+    <text x="546" y="1306" font-size="12" fill="#475569">IDLE и висячий ORE</text>
+
+    <rect x="756" y="1194" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="770" y="1224" font-size="12.5" font-weight="700" fill="#5b21b6">sync_dma()</text>
+    <text x="770" y="1246" font-size="12" fill="#475569">full_lap = TCIF1</text>
+    <text x="770" y="1266" font-size="12" fill="#475569">head += delta</text>
+    <text x="770" y="1286" font-size="12" fill="#475569">LIFCR = flags</text>
+    <text x="770" y="1306" font-size="10.5" fill="#94a3b8">esp_uart.cpp</text>
+
+    <rect x="980" y="1194" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+    <text x="994" y="1224" font-size="12.5" font-weight="700" fill="#5b21b6">signal_isr()</text>
+    <text x="994" y="1246" font-size="12" fill="#475569">rx_event_</text>
+    <text x="994" y="1266" font-size="12" fill="#475569">pr2 готов</text>
+    <text x="994" y="1286" font-size="12" fill="#475569">~TISRW → PENDSVSET</text>
+    <text x="994" y="1306" font-size="10.5" fill="#94a3b8">scmRTOS</text>
+
+    <rect x="1204" y="1194" width="206" height="124" rx="10" fill="#f0fdf4" stroke="#047857" stroke-width="1.5"/>
+    <text x="1218" y="1224" font-size="12.5" font-weight="700" fill="#065f46">pr2 читает</text>
+    <text x="1218" y="1246" font-size="12" fill="#475569">getc() → pop()</text>
+    <text x="1218" y="1266" font-size="12" fill="#475569">EspAt собирает</text>
+    <text x="1218" y="1286" font-size="12" fill="#475569">строку AT / +IPD</text>
+    <text x="1218" y="1306" font-size="10.5" fill="#94a3b8">esp_at.cpp</text>
+
+    <line x1="292" y1="1256" x2="304" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="516" y1="1256" x2="528" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="740" y1="1256" x2="752" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="964" y1="1256" x2="976" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+    <line x1="1188" y1="1256" x2="1200" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
+
+    <text x="84" y="1358" font-size="12.5" fill="#475569">
+      Ошибочные флаги (ORE / FE / NE) идут той же дорогой: обработчик читает DR и делает sync, потому что поток в этот момент уже что-то перенёс.
+    </text>
+
+    <!-- ================= band 5: load comparison ================= -->
+    <rect x="60" y="1420" width="1380" height="250" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="1452" font-size="16" font-weight="700" fill="#0f172a">
+      5 · Чем это оплачивается
+    </text>
+
+    <rect x="84" y="1472" width="640" height="176" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
+    <text x="104" y="1502" font-size="14" font-weight="700" fill="#0f172a">Interrupt: RxRing 1024 Б</text>
+    <text x="104" y="1530" font-size="12.5" fill="#334155">115200 бод → до 11 520 прерываний в секунду, по одному на байт.</text>
+    <text x="104" y="1554" font-size="12.5" fill="#334155">Ответ +IPD на 1460 Б = 1460 входов в обработчик и 1460 push().</text>
+    <text x="104" y="1578" font-size="12.5" fill="#334155">Буфер держит ≈ 89 мс молчания потребителя.</text>
+    <text x="104" y="1602" font-size="12.5" fill="#334155">Кольце всё равно, кто пишет; критической секции нет.</text>
+    <text x="104" y="1626" font-size="12.5" fill="#64748b">Плюс: никаких регистров потока, минимум состояния.</text>
+
+    <rect x="776" y="1472" width="640" height="176" rx="10" fill="#ffffff" stroke="#047857" stroke-width="2"/>
+    <text x="796" y="1502" font-size="14" font-weight="700" fill="#065f46">Dma: DmaRxRing 2048 Б</text>
+    <text x="796" y="1530" font-size="12.5" fill="#334155">115200 бод → прерывание раз в пачку; +IPD на 1460 Б = один вход.</text>
+    <text x="796" y="1554" font-size="12.5" fill="#334155">Буфер держит ≈ 178 мс при 115200 и ≈ 44 мс при 460800.</text>
+    <text x="796" y="1578" font-size="12.5" fill="#334155">Цена: NDTR-арифметика, флаг полного круга, счётчик перезаписи.</text>
+    <text x="796" y="1602" font-size="12.5" fill="#334155">Плюс 1 КиБ RAM: в образе живут оба кольца (RAM 12 776 Б).</text>
+    <text x="796" y="1626" font-size="12.5" fill="#64748b">TX остаётся как был: polling TXE/TC, поток только на приём.</text>
+
+    <text x="60" y="1700" font-size="12.5" fill="#64748b">
+      Выбор стратегии — одна константа kEspRxStrategy в main.cpp. Схема описывает режим Dma: он собран и покрыт хост-тестами кольца, но на плате ещё не проверялся.
+    </text>
+  </g>
+</svg>

@@ -75,14 +75,15 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 | Шов транспорта | `src-rtos/web_transport.h` | `open()` / `receive()` / `respond()` / `link_speed()` |
 | Адаптер ESP-AT | `src-rtos/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
 | Кодек AT | `src-rtos/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
-| Транспорт | `src-rtos/esp_uart.*`, `rx_ring.h` | USART3, RX-прерывание, SPSC-кольцо 1024 Б |
+| Транспорт | `src-rtos/esp_uart.*`, `src-rtos/utils/` (`rx_ring.h`, `dma_rx_ring.h`) | USART3; на выбор прерывание на байт или DMA на пачку, SPSC-кольца 1024 / 2048 Б |
 | Драйверы | `src-rtos/driver/` (`uart.*`, `pin.h`) | фасад регистров USART, типизированные GPIO-линии |
 | BSP | `src-rtos/board/` (`startup.c`, `board.*`, `retarget.c`) | векторы и `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
 | CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, базовые типы Cortex-M4F |
 
-`WebServer`, `WebRouter`, `EspAt` и `RxRing` не знают ни ОС, ни регистров —
-поэтому тот же код собирается и тестируется на хосте. `EspAtBridge`,
-`EspUart`, `Uart` и `Pin` работают с USART3, NVIC и BSRR и проверяются на плате.
+`WebServer`, `WebRouter`, `EspAt`, `RxRing` и `DmaRxRing` не знают ни ОС, ни
+регистров — поэтому тот же код собирается и тестируется на хосте. `EspAtBridge`,
+`EspUart`, `Uart` и `Pin` работают с USART3, NVIC, DMA и BSRR и проверяются
+на плате.
 
 ### Процессы и синхронизация
 
@@ -105,8 +106,19 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 
 SysTick принадлежит ОС, поэтому в `src-rtos/board/board.cpp` нет `delay_ms()`:
 все ожидания — `OS::sleep()` и event flags. USART3 RX работает на приоритете
-NVIC 14 (выше SysTick и PendSV): байт попадает в кольцо даже пока процесс
-спит, а `esp_rx_event.wait(1)` будит его на следующем тике.
+NVIC 14 (выше SysTick и PendSV): в режиме прерываний каждый байт сразу
+попадает в кольцо, в режиме DMA кольцо наполняет контроллер, а прерывание
+по `IDLE` отмечает конец пачки. В обоих случаях `esp_rx_event.wait(1)` будит
+процесс на следующем тике.
+
+Стратегию приёма выбирает одна константа `kEspRxStrategy` в
+`src-rtos/main.cpp`; обе реализации собраны в образ, и в консоли при старте
+печатается, какая из них активна. Байтовый путь даёт минимальную задержку
+на коротких ответах AT, DMA — одно прерывание на пачку вместо одного на
+байт; на 115200 разница не видна, на 460800 и выше DMA экономит заметную
+долю CPU.
+
+![Приём USART3 по DMA: поток, кольцо и флаг IDLE](docs/uart-rx-dma.svg)
 
 ### Путь HTTP-запроса
 
@@ -172,12 +184,12 @@ hello-stm32f4/
 │   ├── board/                  # BSP: startup.c, board.*, retarget.c
 │   ├── driver/                 # pin.h, uart.h/.cpp — GPIO-линии и регистры USART
 │   ├── service/                # LedService, BlinkService
+│   ├── utils/                  # rx_ring.h, dma_rx_ring.h — SPSC-кольца приёма
 │   ├── web/                    # web_server.*, web_router.*
 │   │   └── assets/             # страницы и картинки как байтовые массивы во FLASH
 │   ├── esp_at.h/.cpp           # аппаратно-независимый кодек ESP-AT
 │   ├── esp_at_bridge.h/.cpp    # WebTransport поверх ESP-AT
-│   ├── esp_uart.h/.cpp         # USART3 + RX-прерывание
-│   ├── rx_ring.h               # SPSC-кольцо на 1024 Б
+│   ├── esp_uart.h/.cpp         # USART3, выбор RX-стратегии
 │   ├── web_transport.h         # шов «канал связи»
 │   ├── service.h, led.h        # интерфейсы слоёв (заголовки в корне)
 │   ├── log.h/.cpp              # printf под общим мьютексом
@@ -192,8 +204,8 @@ hello-stm32f4/
 
 Правило раскладки: интерфейсные заголовки лежат в корне модуля
 (`web_transport.h`, `service.h`, `led.h`), реализации — в подпапках
-(`board/`, `driver/`, `web/`, `service/`), подключаются с префиксом папки
-(`board/board.h`, `driver/uart.h`, `web/web_server.h`).
+(`board/`, `driver/`, `web/`, `service/`, `utils/`), подключаются с префиксом папки
+(`board/board.h`, `driver/uart.h`, `utils/rx_ring.h`, `web/web_server.h`).
 
 ## Сборка
 
@@ -282,13 +294,14 @@ SSID и пароль попадают в прошивку только как с
 ### Артефакты и размер
 
 ```
-FLASH  ≈ 76.1 КБ (14.9 % от 512 КБ)
-RAM    ≈ 10.5 КБ (8.2 % от 128 КБ)
+FLASH  ≈ 76.7 КБ (15.0 % от 512 КБ)
+RAM    ≈ 12.5 КБ (9.8 % от 128 КБ)
 ```
 
-Это Debug-сборка; линкер сообщает FLASH 77 880 Б, RAM 10 712 Б. В RAM входят
-стеки процессов (256 + 1024 + 4096 Б), кольцо 1024 Б, объекты ядра и
-статические буферы. Обе HTML-страницы и обе картинки лежат во FLASH.
+Это Debug-сборка; линкер сообщает FLASH 78 528 Б, RAM 12 776 Б. В RAM входят
+стеки процессов (256 + 1024 + 4096 Б), оба приёмных кольца (1024 и 2048 Б),
+объекты ядра и статические буферы. Обе HTML-страницы и обе картинки лежат
+во FLASH.
 
 ## Прошивка и отладка
 
@@ -338,6 +351,7 @@ USART2 на PA2/PA3, **115200 8N1**, без flow control. Ожидаемый в�
 ```text
 scmRTOS demo on STM32F407VET6 @ 168 MHz
 pr0=ticker, pr1=PD12 blink, pr2=esp-at
+USART3 rx: DMA (burst-end interrupt)
 [esp ] AT -> OK (link up, UART 115200)
 [esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
 [esp ] UART 460800 (4x, volatile)
@@ -356,19 +370,21 @@ pr0=ticker, pr1=PD12 blink, pr2=esp-at
 
 `tests/` — отдельный CMake-проект, который собирается **нативным**
 компилятором и ничего не прошивает. В него попадает ровно тот же код, что
-уходит в `hello_rtos`: `esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`
-и `rx_ring.h`. Подменяются только две вещи, невозможные на хосте:
+уходит в `hello_rtos`: `esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`,
+`utils/rx_ring.h` и `utils/dma_rx_ring.h`. Подменяются только две вещи,
+невозможные на хосте:
 
 * `tests/os_shim/scmRTOS.h` — заглушка `OS::sleep()` без планировщика;
 * `tests/log_stub.cpp` — `Log::printf()` запоминает последнюю строку.
 
 Швы `WebTransport` и `Led` в тестах реализуются фиктивными объектами со
-скриптом запросов и записью ответов. Всего — **47 тестовых кейсов**.
+скриптом запросов и записью ответов. Всего — **60 тестовых кейсов**.
 
 | Файл | Предмет |
 | --- | --- |
 | `tests/esp_at_test.cpp` | сборка строк AT, CRLF, переполнение и ресинхронизация, классификация `OK`/`ERROR`/`FAIL`/`> `/`+IPD`/`+CWJAP:n`, `AT+CIPSEND=<id>,<len>`, HTTP-заголовки, разбор `GET <path> HTTP/…` |
 | `tests/rx_ring_test.cpp` | FIFO-порядок, точная ёмкость, отказ при переполнении, перенос индексов, `reset()` |
+| `tests/dma_rx_ring_test.cpp` | индексы от NDTR, перенос через границу буфера, ровный полный круг, перезапись непрочитанного и счётчик потерь, `reset()` |
 | `tests/web_router_test.cpp` | каждый маршрут, состояние LED «до/после», скорость линии в JSON, экранирование SSID, 404, отказ вместо обрезанного JSON |
 | `tests/web_server_test.cpp` | цикл «приём → маршрут → ответ» на фиктивном транспорте, эффект на LED, строка лога, неудачная отправка |
 
@@ -387,7 +403,7 @@ ctest --preset host-local
 ```bat
 g++ -std=c++17 -Wall -Wextra -Wshadow -Isrc-rtos -Itests -Itests/os_shim -Ithird_party/doctest ^
     tests/test_main.cpp tests/log_stub.cpp tests/esp_at_test.cpp tests/rx_ring_test.cpp ^
-    tests/web_router_test.cpp tests/web_server_test.cpp ^
+    tests/dma_rx_ring_test.cpp tests/web_router_test.cpp tests/web_server_test.cpp ^
     src-rtos/esp_at.cpp src-rtos/web/web_router.cpp src-rtos/web/web_server.cpp ^
     src-rtos/web/assets/index_page.cpp src-rtos/web/assets/not_found_page.cpp ^
     src-rtos/web/assets/cat_image.cpp src-rtos/web/assets/cat_broken_image.cpp ^
@@ -409,11 +425,15 @@ constexpr Uart kUart{Uart::Instance::Usart3, 42'000'000u};  // APB1
 
 kPinTx.configure_af(7, Pin::Speed::VeryHigh);
 kPinRx.configure_af(7, Pin::Speed::VeryHigh, Pin::Pull::Up);
-kUart.begin(115'200u, /*rx_interrupt=*/true);           // 8N1, RXNEIE
+kUart.begin(115'200u, Uart::RxMode::Interrupt);         // 8N1, RXNEIE
 ```
 
 `Uart::begin()` сам сбрасывает `CR1/CR2/CR3` (8 бит данных, 1 стоп-бит, без
-flow control), считает `BRR` из `PCLK` и включает `TE | RE | RXNEIE | UE`.
+flow control), считает `BRR` из `PCLK` и включает `TE | RE | UE` плюс
+названный RX-триггер: `RXNEIE` в режиме `Interrupt`, `IDLEIE` и `CR3.DMAR`
+в режиме `Dma`. Второй режим включается той же строкой с
+`Uart::RxMode::Dma`; поток DMA1 Stream1 / Channel 4 настраивает `EspUart`,
+и контроллер пишет прямо в буфер `DmaRxRing`, без промежуточной копии.
 Приложение больше не пишет в регистры USART — ни в `init()`, ни в ISR:
 
 * `Pin` — порт + номер и именованные `Mode`/`Speed`/`Pull`, AF-настройка,

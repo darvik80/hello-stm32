@@ -3,27 +3,44 @@
 
 #include <cstdint>
 
-#include "rx_ring.h"
+#include "utils/dma_rx_ring.h"
+#include "utils/rx_ring.h"
 
 /**
- * @brief Interrupt-driven USART3 transport to the ESP32-C3 AT module.
+ * @brief USART3 transport to the ESP32-C3 AT module with a selectable RX path.
  *
  * One instance drives USART3 on PC10 (TX) / PC11 (RX), AF7, 8N1. The line rate
  * starts at 115200 and can be changed at runtime with set_baud(), provided the
  * module on the other end is switched in step.
- * Reception is interrupt-driven: the application's USART3 RX ISR calls
- * handle_rx_isr(), which forwards the byte to the active instance's ring buffer;
- * getc() drains that buffer. A byte burst is therefore never overrun, even while
- * a process sleeps, which is what an asynchronous HTTP server needs. The class
- * stays free of the RTOS; the OS glue (the ISR body and its wake-up event) lives
- * in the application.
+ *
+ * Two receive strategies sit behind the same getc() interface:
+ *   - Interrupt: an RXNE interrupt per byte appends it to a 1 KiB ring; the
+ *     wake-up latency is one byte.
+ *   - Dma: a circular DMA1 Stream1 / Channel 4 stream writes straight into the
+ *     DmaRxRing, and the USART IDLE interrupt fires once per byte burst, so the
+ *     CPU sees one interrupt per gap instead of one per byte. The buffer is
+ *     2 KiB, enough for the largest +IPD payload the module sends.
+ *
+ * The class stays free of the RTOS; the OS glue (the ISR body and its wake-up
+ * event) lives in the application and is the same for both strategies.
  */
 class EspUart {
 public:
-    /** @brief Enable clocks, configure PC10/PC11, arm the RX interrupt, and become the ISR target. */
+    /** @brief Which side moves received bytes out of DR. */
+    enum class RxStrategy : uint8_t { Interrupt, Dma };
+
+    /**
+     * @param[in] strategy  Receive path used after init().
+     */
+    explicit EspUart(RxStrategy strategy = RxStrategy::Interrupt) noexcept
+        : strategy_(strategy)
+    {
+    }
+
+    /** @brief Enable clocks, configure PC10/PC11, arm the selected RX path, and become the ISR target. */
     void init();
 
-    /** @brief Transmit @p len bytes; reception proceeds independently via the ISR. */
+    /** @brief Transmit @p len bytes; reception proceeds independently. */
     void write(const char* data, uint16_t len);
 
     /** @brief Drop every buffered byte and clear a latched overrun error. */
@@ -37,16 +54,16 @@ public:
     bool getc(char& out);
 
     /**
-     * @brief Buffer one hardware byte.
+     * @brief Handle the USART3 interrupt.
      *
-     * Reads DR, which clears RXNE and a latched ORE, and appends the byte to the
-     * ring. When the ring is full RxRing drops the incoming byte so the
-     * single-producer/single-consumer indices stay consistent. Call only from the
-     * USART3 interrupt handler.
+     * In Interrupt mode this reads DR and appends the byte to the ring. In Dma
+     * mode the interrupt marks a burst end: it clears IDLE and advances the
+     * producer index by the bytes the stream wrote since the previous sync.
+     * Call only from the USART3 interrupt handler.
      */
     void rx_isr();
 
-    /** @brief Static ISR entry: forward one received byte to the active instance. */
+    /** @brief Static ISR entry: forward the USART3 interrupt to the active instance. */
     static void handle_rx_isr();
 
     /**
@@ -62,13 +79,29 @@ public:
     /** @brief Current line rate in bit/s. */
     uint32_t baud() const { return baud_; }
 
+    /** @brief Receive path selected at construction. */
+    RxStrategy strategy() const { return strategy_; }
+
+    /** @brief Bytes the DMA overwrote before the consumer read them. */
+    uint32_t rx_dropped() const;
+
 private:
     static EspUart* s_active_;
 
+    void init_dma();
+    void start_dma();
+    void stop_dma();
+    void sync_dma();
+
+    RxStrategy strategy_;
+
     uint32_t baud_ = 115200u;
 
-    // Single-producer (the RX ISR) / single-consumer (the AT process) byte buffer.
+    // Byte-interrupt path: producer is the RX ISR, consumer the AT process.
     RxRing rx_;
+
+    // DMA path: producer is the DMA stream, the index is advanced per burst.
+    DmaRxRing dma_rx_;
 };
 
 #endif

@@ -9,8 +9,8 @@
 /**
  * @brief One USART peripheral behind named operations.
  *
- * Call sites read as "USART3 at 460800 bit/s, RX interrupt on" instead of
- * poking CR1/CR2/CR3 and BRR: the 8N1 frame, the divisor rounding and the
+ * Call sites read as "USART3 at 460800 bit/s, RX by DMA" instead of poking
+ * CR1/CR2/CR3 and BRR: the 8N1 frame, the divisor rounding and the
  * TXE/TC/RXNE handshakes live here. The object holds only the instance and its
  * clock, so it is a constexpr namespace-scope value; GPIO clocks, pin routing
  * and the peripheral clock enable stay at the binding site, where their names
@@ -20,6 +20,13 @@ class Uart {
 public:
     /** @brief Peripheral instance. */
     enum class Instance : uint8_t { Usart1, Usart2, Usart3, Uart4, Uart5, Usart6 };
+
+    /** @brief How received bytes reach the application. */
+    enum class RxMode : uint8_t {
+        Polled,     ///< No receive interrupt; the caller polls read().
+        Interrupt,  ///< RXNEIE: one interrupt per received byte.
+        Dma,        ///< CR3.DMAR: the stream drains DR, IDLEIE marks a burst end.
+    };
 
     /**
      * @param[in] instance  Which USART.
@@ -33,10 +40,11 @@ public:
 
     /**
      * @brief Enable the transmitter and receiver as 8N1 at @p baud.
-     * @param[in] baud          Line rate in bit/s.
-     * @param[in] rx_interrupt  Raise RXNEIE on every received byte.
+     * @param[in] baud  Line rate in bit/s.
+     * @param[in] rx    Receive trigger; the DMA stream itself is set up by the
+     *                  caller, this only routes the peripheral to it.
      */
-    void begin(uint32_t baud, bool rx_interrupt = false) const noexcept;
+    void begin(uint32_t baud, RxMode rx = RxMode::Polled) const noexcept;
 
     /** @brief Recompute BRR for @p baud without resetting the peripheral. */
     void set_baud(uint32_t baud) const noexcept;

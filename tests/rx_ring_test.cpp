@@ -5,7 +5,7 @@
  */
 #include <doctest.h>
 
-#include "rx_ring.h"
+#include "utils/rx_ring.h"
 
 TEST_CASE("RxRing starts empty")
 {

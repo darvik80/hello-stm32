@@ -11,6 +11,9 @@
  * One writer per index plus a power-of-two capacity make the unsigned difference
  * head - tail the only occupancy test, which needs no critical section; the
  * storage is a member array, so nothing is allocated at runtime.
+ *
+ * The consumer side - pop(), used(), empty(), reset() - is the same shape as
+ * DmaRxRing; only the producer differs.
  */
 class RxRing {
 public:

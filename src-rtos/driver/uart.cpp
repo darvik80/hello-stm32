@@ -13,7 +13,7 @@ USART_TypeDef* Uart::regs(Instance i) noexcept
     return USART3;
 }
 
-void Uart::begin(uint32_t baud, bool rx_interrupt) const noexcept
+void Uart::begin(uint32_t baud, RxMode rx) const noexcept
 {
     USART_TypeDef* const u = regs(instance_);
 
@@ -23,9 +23,12 @@ void Uart::begin(uint32_t baud, bool rx_interrupt) const noexcept
 
     set_baud(baud);
 
-    u->CR1 = USART_CR1_TE | USART_CR1_RE
-           | (rx_interrupt ? USART_CR1_RXNEIE : 0u)
-           | USART_CR1_UE;
+    const uint16_t rx_enable =
+        rx == RxMode::Interrupt ? USART_CR1_RXNEIE :
+        rx == RxMode::Dma       ? USART_CR1_IDLEIE  : 0u;
+
+    u->CR3 = rx == RxMode::Dma ? USART_CR3_DMAR : 0u;
+    u->CR1 = USART_CR1_TE | USART_CR1_RE | rx_enable | USART_CR1_UE;
 }
 
 void Uart::set_baud(uint32_t baud) const noexcept

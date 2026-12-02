@@ -65,8 +65,11 @@ OS::TEventFlag tick_event;   // signaled by ProcTick every 500 ms
 OS::TEventFlag esp_rx_event; // signaled by the USART3 RX ISR when a byte is buffered
 
 // USART3 transport, the ESP-AT adapter that hides it, and the HTTP server that
-// only talks to the adapter through WebTransport.
-EspUart    g_esp_uart;
+// only talks to the adapter through WebTransport. Both receive paths are
+// compiled in; this constant selects one, so the two can be compared by
+// flipping a single line and rebuilding.
+constexpr EspUart::RxStrategy kEspRxStrategy = EspUart::RxStrategy::Dma;
+EspUart    g_esp_uart(kEspRxStrategy);
 EspAtBridge g_esp_bridge(g_esp_uart, esp_rx_event);
 WebServer  g_web_server(g_esp_bridge, g_led_web);
 
@@ -98,6 +101,9 @@ int main()
     // Single-threaded banner before the scheduler starts.
     std::printf("\r\nscmRTOS demo on STM32F407VET6 @ 168 MHz\r\n");
     std::printf("pr0=ticker, pr1=PD12 blink, pr2=esp-at\r\n");
+    std::printf("USART3 rx: %s\r\n",
+                g_esp_uart.strategy() == EspUart::RxStrategy::Dma
+                    ? "DMA (burst-end interrupt)" : "byte interrupt");
 
     OS::run();   // never returns
 }

@@ -99,9 +99,9 @@
     <!-- ================= layer 6 ================= -->
     <rect x="60" y="800" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
     <rect x="60" y="800" width="12" height="84" rx="6" fill="#047857"/>
-    <text x="92" y="832" font-size="19" font-weight="700" fill="#0f172a">Транспорт · EspUart + RxRing</text>
+    <text x="92" y="832" font-size="19" font-weight="700" fill="#0f172a">Транспорт · EspUart + кольца</text>
     <text x="92" y="858" font-size="13.5" fill="#475569">
-      esp_uart.cpp, rx_ring.h · USART3 PC10/PC11, RX-прерывание, SPSC-кольцо 1024 Б
+      esp_uart.cpp · USART3 PC10/PC11 · на выбор: байтовое прерывание (RxRing 1 КБ) или DMA (DmaRxRing 2 КБ)
     </text>
     <rect x="1272" y="827" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
     <text x="1342" y="847" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>

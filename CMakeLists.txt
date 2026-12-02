@@ -11,9 +11,9 @@ project(hello_stm32f4 LANGUAGES C CXX ASM)
 # Everything below cross-compiles for the board. The two firmware images keep
 # fully separate source trees - src-bare/ for the bare-metal demo and src-rtos/
 # for the RTOS demo - so no source file is compiled into both. The hardware-free
-# sources in src-rtos/ (esp_at.*, web/web_router.*, web/web_server.*, rx_ring.h)
-# are also built for the host as unit tests: tests/CMakeLists.txt is a separate
-# project with its own presets.
+# sources in src-rtos/ (esp_at.*, web/web_router.*, web/web_server.*,
+# utils/rx_ring.h, utils/dma_rx_ring.h) are also built for the host as unit
+# tests: tests/CMakeLists.txt is a separate project with its own presets.
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
