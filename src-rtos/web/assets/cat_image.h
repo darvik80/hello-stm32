@@ -1,10 +1,10 @@
 //------------------------------------------------------------------------------
 /**
  * @file cat_image.h
- * @brief The plasticine-cat mascot JPEG, compiled into FLASH and served at GET /cat.
+ * @brief Raw JPEG bytes served at GET /cat.
  *
- * Generated from an authored raster image; see cat_image.cpp. Kept as raw JPEG
- * bytes so the HTTP server can stream it as image/jpeg without any decoder.
+ * Generated from an authored raster image; see cat_image.cpp. Kept as bytes
+ * so the HTTP server can stream it as image/jpeg without any decoder.
  */
 #ifndef CAT_IMAGE_H
 #define CAT_IMAGE_H

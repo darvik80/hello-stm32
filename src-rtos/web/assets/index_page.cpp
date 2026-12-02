@@ -1,14 +1,12 @@
 //------------------------------------------------------------------------------
 /**
  * @file index_page.cpp
- * @brief Cogitor-styled gateway status page, kept as one FLASH string.
+ * @brief Gateway status page kept as one FLASH string.
  *
- * Near-black field, serif display heading with an amber italic accent, mint
- * links, a radial-glow "stage" framing the mascot, and mono uppercase status
- * rows. Live values come from GET /api/status and the buttons call /api/led, so
- * nothing reloads. Fonts come from Google Fonts but fall back to the local serif
- * / system / mono stacks offline. Plain string, not a printf format, so the CSS
- * '%' literals need no doubling.
+ * Live values come from GET /api/status and the buttons call /api/led, so the
+ * document is served verbatim and needs no per-request formatting. Fonts come
+ * from Google Fonts, with local serif / system / mono fallbacks offline. Plain
+ * string, not a printf format, so the CSS '%' literals need no doubling.
  */
 #include "web/assets/index_page.h"
 

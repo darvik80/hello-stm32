@@ -1,11 +1,10 @@
 //------------------------------------------------------------------------------
 /**
  * @file cat_broken_image.h
- * @brief The plasticine cat with a cracked STM32 board, served at GET /cat-broken.
+ * @brief Raw JPEG bytes served at GET /cat-broken.
  *
- * Image-to-image variant of the cat_image mascot; see cat_broken_image.cpp.
- * Kept as raw JPEG bytes so the HTTP server streams it as image/jpeg
- * without any decoder on the device. Used by the 404 page.
+ * Companion image of the 404 page; see cat_broken_image.cpp for how the blob
+ * was produced. Streaming it keeps any JPEG decoder off the device.
  */
 #ifndef CAT_BROKEN_IMAGE_H
 #define CAT_BROKEN_IMAGE_H

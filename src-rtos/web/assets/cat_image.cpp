@@ -1,11 +1,11 @@
 //------------------------------------------------------------------------------
 /**
  * @file cat_image.cpp
- * @brief Plasticine-cat mascot (snowy forest, holding an STM32) as raw JPEG bytes.
+ * @brief Illustration served at GET /cat, stored as raw JPEG bytes.
  *
- * Authored raster cropped to the cat and resized to 320x320, JPEG-encoded; the
- * HTTP server streams it verbatim as image/jpeg at GET /cat, so no decoder
- * runs on the device.
+ * Authored raster cropped to the subject, resized to 320x320 and
+ * JPEG-encoded; the HTTP server streams it verbatim as image/jpeg, so no
+ * decoder runs on the device.
  */
 #include "web/assets/cat_image.h"
 

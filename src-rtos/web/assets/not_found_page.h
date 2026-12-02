@@ -3,8 +3,8 @@
  * @file not_found_page.h
  * @brief The 404 page as a static FLASH HTML document.
  *
- * Served for every unrouted path: the mascot cat with a cracked board, the
- * requested path filled in client-side, and links back into the gateway.
+ * Served for every unrouted path; the requested path is filled in
+ * client-side, so the document needs no formatting at runtime.
  */
 #ifndef NOT_FOUND_PAGE_H
 #define NOT_FOUND_PAGE_H

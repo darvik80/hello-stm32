@@ -1,12 +1,11 @@
 //------------------------------------------------------------------------------
 /**
  * @file not_found_page.cpp
- * @brief Cogitor-styled 404 page, kept as one FLASH string.
+ * @brief 404 page kept as one FLASH string.
  *
- * Same near-black field, serif display heading and mono labels as index_page.
- * The requested path is written by a few lines of script, so one static document
- * serves every unrouted path without per-request formatting. The mascot here is
- * the cat with the cracked board among broken server racks.
+ * Styled like index_page. The requested path is filled in by a few lines of
+ * script, so one static document serves every unrouted path without
+ * per-request formatting.
  */
 #include "web/assets/not_found_page.h"
 
