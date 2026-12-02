@@ -8,6 +8,13 @@ endif()
 
 project(hello_stm32f4 LANGUAGES C CXX ASM)
 
+# Everything below cross-compiles for the board. The two firmware images keep
+# fully separate source trees - src-bare/ for the bare-metal demo and src-rtos/
+# for the RTOS demo - so no source file is compiled into both. The hardware-free
+# sources in src-rtos/ (esp_at.*, web/web_router.*, web/web_server.*, rx_ring.h)
+# are also built for the host as unit tests: tests/CMakeLists.txt is a separate
+# project with its own presets.
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,7 +41,6 @@ function(configure_fw_target name)
 
   target_include_directories(${name} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/cmsis
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
   )
 
   # HSE_VALUE: 8 MHz crystal on the STM32F4xx board.
@@ -85,35 +91,53 @@ endfunction()
 # Target 1: bare-metal "Hello, world!" (no RTOS)
 #------------------------------------------------------------------------------
 add_executable(hello_stm32f4
-  src/startup.c
-  src/main.cpp
-  src/board.cpp
-  src/retarget.c
+  src-bare/startup.c
+  src-bare/main.cpp
+  src-bare/board.cpp
+  src-bare/retarget.c
+)
+target_include_directories(hello_stm32f4 PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src-bare
 )
 configure_fw_target(hello_stm32f4)
 
 #------------------------------------------------------------------------------
 # Target 2: scmRTOS demo (four cooperating processes)
 #
-#   pr0 led-1hz    - blinks PD13 from a SysTick-hook 1 Hz event flag
+#   pr0 led-1hz    - BlinkService on PD14, driven by the SysTick-hook 1 Hz flag
 #   pr1 tick-500ms - OS::sleep(500), signals the console process
-#   pr2 console    - blinks PD12 and prints, sharing the UART via a mutex
-#   pr3 esp-at     - ESP32-C3 gateway over USART3 (PC10/PC11); esp_at.* is the
-#                    hardware-free parser (host-tested), esp_uart.* the transport
+#   pr2 heartbeat  - BlinkService on PD12, driven by the tick event
+#   pr3 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
+#                    esp_at_bridge.*, which adapts ESP-AT onto esp_uart.*
+#                    (USART3 PC10/PC11) driven by the uart.* register facade;
+#                    esp_at.* is the hardware-free codec, web_router.* the
+#                    hardware-free routing, service/ the LEDs, log.* the console
 #
 # Kernel + Cortex-M4F GCC port are vendored under third_party/scmrtos.
+# This target's startup, board, retarget and pin code live in src-rtos/, not in
+# src-bare/: the RTOS owns SysTick and has no delay_ms()/led_toggle().
 #------------------------------------------------------------------------------
 set(SCMRTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scmrtos)
 
 add_executable(hello_rtos
-  src/startup.c
-  src/board.cpp
-  src/retarget.c
+  src-rtos/startup.c
+  src-rtos/board.cpp
+  src-rtos/retarget.c
   src-rtos/main.cpp
+  src-rtos/uart.cpp
   src-rtos/esp_at.cpp
+  src-rtos/esp_at_bridge.cpp
   src-rtos/esp_uart.cpp
-  src-rtos/cat_image.cpp
-  src-rtos/favicon_image.cpp
+  src-rtos/log.cpp
+  src-rtos/service/led_service.cpp
+  src-rtos/service/blink_service.cpp
+  src-rtos/web/web_server.cpp
+  src-rtos/web/web_router.cpp
+  src-rtos/web/assets/index_page.cpp
+  src-rtos/web/assets/not_found_page.cpp
+  src-rtos/web/assets/cat_image.cpp
+  src-rtos/web/assets/cat_broken_image.cpp
+  src-rtos/web/assets/favicon_image.cpp
   ${SCMRTOS_DIR}/core/os_kernel.cpp
   ${SCMRTOS_DIR}/core/os_services.cpp
   ${SCMRTOS_DIR}/core/usrlib.cpp

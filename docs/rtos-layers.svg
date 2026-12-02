@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1160" viewBox="0 0 1500 1160">
+  <defs>
+    <marker id="arrowDown" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="1160" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      hello_rtos: слоистая архитектура
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      Каждый слой знает только нижележащий. Сверху — процессы scmRTOS, снизу — регистры STM32F407.
+    </text>
+
+    <!-- ================= processes band ================= -->
+    <rect x="60" y="120" width="1380" height="168" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="84" y="150" font-size="17" font-weight="700" fill="#0f172a">
+      scmRTOS v5.2.0 · четыре процесса, статические стеки
+    </text>
+
+    <!-- pr0 -->
+    <rect x="84" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="100" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr0 · led-1hz</text>
+    <text x="100" y="214" font-size="12.5" fill="#475569">стек 1024 Б</text>
+    <text x="100" y="236" font-size="12.5" fill="#475569">timer_event 1 Гц → PD14</text>
+
+    <!-- pr1 -->
+    <rect x="420" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="436" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr1 · tick-500ms</text>
+    <text x="436" y="214" font-size="12.5" fill="#475569">стек 256 Б</text>
+    <text x="436" y="236" font-size="12.5" fill="#475569">OS::sleep(500) → tick_event</text>
+
+    <!-- pr2 -->
+    <rect x="756" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="772" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr2 · console</text>
+    <text x="772" y="214" font-size="12.5" fill="#475569">стек 1024 Б</text>
+    <text x="772" y="236" font-size="12.5" fill="#475569">tick_event → PD12</text>
+
+    <!-- pr3 -->
+    <rect x="1092" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="1108" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr3 · esp-at</text>
+    <text x="1108" y="214" font-size="12.5" fill="#475569">стек 4096 Б</text>
+    <text x="1108" y="236" font-size="12.5" fill="#475569">WebServer → HTTP :80, PA1</text>
+
+    <line x1="750" y1="288" x2="750" y2="326" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+    <text x="768" y="312" font-size="13.5" fill="#475569">
+      статические объекты: ни new, ни delete, ни контейнеров
+    </text>
+
+    <!-- ================= layer 1 ================= -->
+    <rect x="60" y="330" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="330" width="12" height="84" rx="6" fill="#2563eb"/>
+    <text x="92" y="362" font-size="19" font-weight="700" fill="#0f172a">Приложение · WebServer</text>
+    <text x="92" y="388" font-size="13.5" fill="#475569">
+      web/web_server.cpp · bring-up транспорта и цикл «принять → ответить»; единственный эффект на железо — Led
+    </text>
+    <rect x="1272" y="357" width="140" height="30" rx="15" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+    <text x="1342" y="377" font-size="12" font-weight="700" fill="#065f46" text-anchor="middle">host-тест</text>
+
+    <!-- ================= layer 2 ================= -->
+    <rect x="60" y="424" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="424" width="12" height="84" rx="6" fill="#0e7490"/>
+    <text x="92" y="456" font-size="19" font-weight="700" fill="#0f172a">Маршрутизация · WebRouter + assets</text>
+    <text x="92" y="482" font-size="13.5" fill="#475569">
+      web/web_router.cpp, web/assets/ · путь и состояние LED → HTML, JSON, /ip, картинки, 404
+    </text>
+    <rect x="1272" y="451" width="140" height="30" rx="15" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+    <text x="1342" y="471" font-size="12" font-weight="700" fill="#065f46" text-anchor="middle">host-тест</text>
+
+    <!-- ================= layer 3 ================= -->
+    <rect x="60" y="518" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="518" width="12" height="84" rx="6" fill="#9333ea"/>
+    <text x="92" y="550" font-size="19" font-weight="700" fill="#0f172a">Шов · WebTransport</text>
+    <text x="92" y="576" font-size="13.5" fill="#475569">
+      web_transport.h · open() / receive() / respond() / link_speed() — единственная точка стыковки с каналом
+    </text>
+    <rect x="1272" y="545" width="140" height="30" rx="15" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+    <text x="1342" y="565" font-size="12" font-weight="700" fill="#065f46" text-anchor="middle">host-тест</text>
+
+    <!-- ================= layer 4 ================= -->
+    <rect x="60" y="612" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="612" width="12" height="84" rx="6" fill="#ea580c"/>
+    <text x="92" y="644" font-size="19" font-weight="700" fill="#0f172a">Адаптер · EspAtBridge</text>
+    <text x="92" y="670" font-size="13.5" fill="#475569">
+      esp_at_bridge.cpp · AT+CWJAP, +IPD, AT+CIPSEND, AT+UART_CUR, очередь запросов, индикатор линии PD15
+    </text>
+    <rect x="1272" y="639" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="1342" y="659" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
+
+    <!-- ================= layer 5 ================= -->
+    <rect x="60" y="706" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="706" width="12" height="84" rx="6" fill="#16a34a"/>
+    <text x="92" y="738" font-size="19" font-weight="700" fill="#0f172a">Кодек · EspAt</text>
+    <text x="92" y="764" font-size="13.5" fill="#475569">
+      esp_at.cpp · сборка строк AT, классификация OK/ERROR/FAIL/+IPD, HTTP-заголовки, разбор GET-пути
+    </text>
+    <rect x="1272" y="733" width="140" height="30" rx="15" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+    <text x="1342" y="753" font-size="12" font-weight="700" fill="#065f46" text-anchor="middle">host-тест</text>
+
+    <!-- ================= layer 6 ================= -->
+    <rect x="60" y="800" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="800" width="12" height="84" rx="6" fill="#047857"/>
+    <text x="92" y="832" font-size="19" font-weight="700" fill="#0f172a">Транспорт · EspUart + RxRing</text>
+    <text x="92" y="858" font-size="13.5" fill="#475569">
+      esp_uart.cpp, rx_ring.h · USART3 PC10/PC11, RX-прерывание, SPSC-кольцо 1024 Б
+    </text>
+    <rect x="1272" y="827" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="1342" y="847" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
+
+    <!-- ================= layer 7 ================= -->
+    <rect x="60" y="894" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="894" width="12" height="84" rx="6" fill="#1d4ed8"/>
+    <text x="92" y="926" font-size="19" font-weight="700" fill="#0f172a">Драйверы · Uart + Pin</text>
+    <text x="92" y="952" font-size="13.5" fill="#475569">
+      uart.cpp, pin.h · фасад регистров USART (8N1, BRR, TXE/TC/RXNE) и типизированные GPIO-линии
+    </text>
+    <rect x="1272" y="921" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="1342" y="941" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
+
+    <!-- ================= layer 8 ================= -->
+    <rect x="60" y="988" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="988" width="12" height="84" rx="6" fill="#64748b"/>
+    <text x="92" y="1020" font-size="19" font-weight="700" fill="#0f172a">CMSIS · stm32f4xx.h, core_cm4.h</text>
+    <text x="92" y="1046" font-size="13.5" fill="#475569">
+      cmsis/ · определения регистров и битов, NVIC, __WFI, базовые типы Cortex-M4F
+    </text>
+    <rect x="1272" y="1015" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="1342" y="1035" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
+
+    <text x="60" y="1116" font-size="14.5" fill="#475569">
+      WebServer, WebRouter, EspAt и RxRing собираются и под MCU, и нативным компилятором: на хосте подменяются только ОС и консоль.
+    </text>
+    <text x="60" y="1140" font-size="14.5" fill="#475569">
+      EspAtBridge, EspUart, Uart и Pin работают с USART3, NVIC и BSRR — их поведение проверяется на плате.
+    </text>
+  </g>
+</svg>

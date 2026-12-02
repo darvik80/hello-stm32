@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "host",
+      "displayName": "Host unit tests (native compiler)",
+      "description": "Builds the hardware-free firmware sources with the machine's own C++ compiler; nothing is flashed. Point CMake at a host g++ and ninja through CMakeUserPresets.json or -D flags, exactly like the cross build does for arm-none-eabi.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/host-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "host", "configurePreset": "host" }
+  ],
+  "testPresets": [
+    {
+      "name": "host",
+      "configurePreset": "host",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

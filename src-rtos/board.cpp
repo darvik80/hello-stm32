@@ -1,14 +1,27 @@
 #include "board.h"
 
+#include "pin.h"
 #include "stm32f4xx.h"
+#include "uart.h"
 
 namespace {
 
-constexpr uint32_t kSysclkHz = 168000000u;
-constexpr uint32_t kPclk1Hz  = 42000000u;   // APB1 = SYSCLK / 4
+constexpr uint32_t kPclk1Hz  = 42'000'000u;   // APB1 = SYSCLK / 4
 constexpr uint32_t kUartBaud = 115200u;
+constexpr uint8_t  kUart2Af  = 7;             // AF7 = USART2 on PA2/PA3
 
-constexpr uint32_t kLeds = 0xFu << 12;      // PD12..PD15
+constexpr Uart kUart2{Uart::Instance::Usart2, kPclk1Hz};
+
+// Board lines, named where they are bound instead of buried in shifts.
+constexpr Pin kLedPins[] = {
+    {Pin::Port::D, 12},
+    {Pin::Port::D, 13},
+    {Pin::Port::D, 14},
+    {Pin::Port::D, 15},
+};
+constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, web-controlled
+constexpr Pin kUart2Tx{Pin::Port::A, 2};
+constexpr Pin kUart2Rx{Pin::Port::A, 3};
 
 void init_clocks()
 {
@@ -55,20 +68,15 @@ void init_leds()
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN | RCC_AHB1ENR_GPIOAEN;
 
-    // Pins 12..15 as general purpose outputs.
-    GPIOD->MODER = (GPIOD->MODER & ~(0xFFu << 24)) | (0x55u << 24);
-    GPIOD->OTYPER &= ~kLeds;
-    GPIOD->OSPEEDR &= ~(0xFFu << 24);
-    GPIOD->PUPDR &= ~(0xFFu << 24);
+    // PD12..PD15 as general purpose outputs.
+    for (const Pin& pin : kLedPins)
+        pin.configure(Pin::Mode::Output);
 
     // D2, the web-controlled LED, is on PA1 in sink mode: it lights when the
     // pin is pulled low. Drive it as a push-pull output and release it high so
     // the LED starts off. PA1 is otherwise unused (USART2 sits on PA2/PA3).
-    GPIOA->MODER = (GPIOA->MODER & ~(3u << 2)) | (1u << 2);   // PA1 output
-    GPIOA->OTYPER &= ~(1u << 1);
-    GPIOA->OSPEEDR &= ~(3u << 2);
-    GPIOA->PUPDR &= ~(3u << 2);
-    GPIOA->BSRRL = 1u << 1;                                    // LED off at boot
+    kLedWeb.configure(Pin::Mode::Output);
+    kLedWeb.write(true);
 }
 
 void init_uart()
@@ -76,20 +84,11 @@ void init_uart()
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
     RCC->APB1ENR |= RCC_APB1ENR_USART2EN;
 
-    // PA2 = USART2_TX, PA3 = USART2_RX, both on AF7.
-    GPIOA->MODER = (GPIOA->MODER & ~((3u << 4) | (3u << 6)))
-                 | (2u << 4) | (2u << 6);
-    GPIOA->OTYPER &= ~((1u << 2) | (1u << 3));
-    GPIOA->OSPEEDR |= (3u << 4) | (3u << 6);
-    GPIOA->PUPDR = (GPIOA->PUPDR & ~(3u << 6)) | (1u << 6);   // RX pull-up
-    GPIOA->AFR[0] = (GPIOA->AFR[0] & ~((0xFu << 8) | (0xFu << 12)))
-                  | (7u << 8) | (7u << 12);
+    // PA2 -> TX, PA3 -> RX on USART2's alternate function; RX idles high.
+    kUart2Tx.configure_af(kUart2Af, Pin::Speed::VeryHigh);
+    kUart2Rx.configure_af(kUart2Af, Pin::Speed::VeryHigh, Pin::Pull::Up);
 
-    USART2->CR1 = 0;
-    USART2->CR2 = 0;
-    USART2->CR3 = 0;
-    USART2->BRR = (kPclk1Hz + kUartBaud / 2) / kUartBaud;
-    USART2->CR1 = USART_CR1_TE | USART_CR1_RE | USART_CR1_UE;
+    kUart2.begin(kUartBaud);   // 8N1, TX + RX, no RX interrupt (console only)
 }
 
 } // namespace
@@ -106,34 +105,10 @@ extern "C" void board_init(void)
 
 extern "C" void uart_putc(char c)
 {
-    while (!(USART2->SR & USART_SR_TXE))
-        ;
-    USART2->DR = static_cast<uint8_t>(c);
+    kUart2.write_byte(c);
 }
 
 extern "C" void uart_write(const char *data, size_t len)
 {
-    while (len--)
-        uart_putc(*data++);
-}
-
-extern "C" void delay_ms(unsigned int ms)
-{
-    SysTick->CTRL = 0;
-    SysTick->LOAD = kSysclkHz / 1000 - 1;
-    SysTick->VAL = 0;
-    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
-
-    while (ms--)
-    {
-        while (!(SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk))
-            ;
-    }
-
-    SysTick->CTRL = 0;
-}
-
-extern "C" void led_toggle(void)
-{
-    GPIOD->ODR ^= kLeds;
+    kUart2.write(data, len);
 }

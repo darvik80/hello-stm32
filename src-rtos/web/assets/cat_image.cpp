@@ -7,7 +7,7 @@
  * pr3 HTTP server streams it verbatim as image/jpeg at GET /cat, so no decoder
  * runs on the device.
  */
-#include "cat_image.h"
+#include "web/assets/cat_image.h"
 
 namespace cat_image {
 

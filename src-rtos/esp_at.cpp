@@ -1,10 +1,19 @@
 #include "esp_at.h"
 
+#include <cstdio>
 #include <cstring>
 
-namespace esp_at {
+void EspAt::reset()
+{
+    n_ = 0;
+}
 
-bool Assembler::feed(char c, Line& out)
+uint16_t EspAt::pending() const
+{
+    return n_;
+}
+
+bool EspAt::feed(char c, Line& out)
 {
     if (c == '\n') {
         uint16_t len = n_;
@@ -26,13 +35,13 @@ bool Assembler::feed(char c, Line& out)
 
 namespace {
 
-bool eq(const Line& l, const char* s)
+bool eq(const EspAt::Line& l, const char* s)
 {
     const size_t n = std::strlen(s);
     return l.len == n && std::memcmp(l.data, s, n) == 0;
 }
 
-bool starts(const Line& l, const char* s)
+bool starts(const EspAt::Line& l, const char* s)
 {
     const size_t n = std::strlen(s);
     return l.len >= n && std::memcmp(l.data, s, n) == 0;
@@ -57,7 +66,7 @@ int parse_int(const char* p, uint16_t n)
 
 } // namespace
 
-Kind classify(const Line& line, int* arg)
+EspAt::Kind EspAt::classify(const Line& line, int* arg)
 {
     if (arg)
         *arg = -1;
@@ -66,6 +75,8 @@ Kind classify(const Line& line, int* arg)
         return Kind::Ok;
     if (eq(line, "ERROR"))
         return Kind::Error;
+    if (eq(line, "FAIL"))
+        return Kind::Fail;
     if (eq(line, "WIFI CONNECTED"))
         return Kind::WifiConnected;
     if (eq(line, "WIFI GOT IP"))
@@ -88,7 +99,7 @@ Kind classify(const Line& line, int* arg)
     return Kind::Other;
 }
 
-uint16_t frame(const char* cmd, char* dst, uint16_t dst_cap)
+uint16_t EspAt::frame(const char* cmd, char* dst, uint16_t dst_cap)
 {
     uint16_t i = 0;
     while (cmd[i] && i + 2 < dst_cap) {   // reserve two bytes for CRLF
@@ -102,12 +113,12 @@ uint16_t frame(const char* cmd, char* dst, uint16_t dst_cap)
     return i;
 }
 
-bool starts_with(const Line& line, const char* prefix)
+bool EspAt::starts_with(const Line& line, const char* prefix)
 {
     return starts(line, prefix);
 }
 
-bool parse_ipd(const Line& line, Ipd& out)
+bool EspAt::parse_ipd(const Line& line, Ipd& out)
 {
     out = Ipd{};
     if (!starts(line, "+IPD,"))
@@ -155,8 +166,31 @@ bool parse_ipd(const Line& line, Ipd& out)
     return true;
 }
 
-bool http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap)
+uint16_t EspAt::cip_send_cmd(int conn_id, uint16_t len, char* dst, uint16_t dst_cap)
 {
+    const int n = std::snprintf(dst, dst_cap, "AT+CIPSEND=%d,%u",
+                                conn_id, static_cast<unsigned>(len));
+    if (n < 0 || n >= (int)dst_cap)
+        return 0;
+    return static_cast<uint16_t>(n);
+}
+
+uint16_t EspAt::http_head(const char* status, const char* ctype, uint32_t body_len,
+                          char* dst, uint16_t dst_cap)
+{
+    const int n = std::snprintf(dst, dst_cap,
+        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %u\r\n"
+        "Connection: close\r\nCache-Control: no-store\r\n\r\n",
+        status, ctype, static_cast<unsigned>(body_len));
+    if (n < 0 || n >= (int)dst_cap)
+        return 0;
+    return static_cast<uint16_t>(n);
+}
+
+bool EspAt::http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap)
+{
+    if (out_cap == 0)
+        return false;                    // nowhere to write the NUL
     out[0] = '\0';
     if (len < 4 || std::memcmp(data, "GET ", 4) != 0)    // only GET is served
         return false;
@@ -167,14 +201,12 @@ bool http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap)
         ++i;
 
     uint16_t path_len = static_cast<uint16_t>(i - start);
-    if (path_len == 0)
-        return false;
     if (path_len >= out_cap)
         path_len = static_cast<uint16_t>(out_cap - 1);
+    if (path_len == 0)
+        return false;                    // nothing left to route after the clamp
 
     std::memcpy(out, data + start, path_len);
     out[path_len] = '\0';
     return true;
 }
-
-} // namespace esp_at

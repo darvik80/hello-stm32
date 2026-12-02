@@ -6,7 +6,7 @@
  * Rendered from the cogitor.dev inline SVG at 16/32/48 px and packed as an ICO;
  * the pr3 HTTP server streams it verbatim as image/x-icon at GET /favicon.ico.
  */
-#include "favicon_image.h"
+#include "web/assets/favicon_image.h"
 
 namespace favicon_image {
 

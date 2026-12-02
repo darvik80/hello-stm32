@@ -1,285 +1,442 @@
-# hello-stm32f4
+# hello_rtos — WiFi-шлюз на STM32F407VG под scmRTOS
 
-Минимальный «Hello, world!» для **STM32F4xx** (STM32F407VG):
-часы 168 МГц от кварца 8 МГц, `printf()` через USART2 (PA2/PA3, 115200 8N1),
-раз в секунду переключаются светодиоды PD12–PD15.
+Прошивка `hello_rtos`: STM32F407VG (Cortex-M4F, 168 МГц) работает под
+**scmRTOS v5.2.0**, держит четыре процесса и превращает ESP32-C3 (прошивка
+**ESP-AT**) в WiFi-шлюз. На плате поднимается мини-HTTP-сервер на порту 80:
+веб-страница показывает SSID, IP и **текущую скорость линии STM32 ↔ ESP32-C3**,
+а кнопки на ней зажигают и гасят светодиод **D2** (PA1). Тот же процесс
+обслуживает JSON API, статику (кошка-маскот, favicon) и HTML-страницу 404.
 
-Проект собран на знаниях из соседних репозиториев `scmrtos`,
-`scmrtos-sample-projects` и `doc-ru`: взяты их подход к startup-коду,
-таблица векторов STM32F40_41xxx, CMSIS-заголовки и схема инициализации
-тактирования.
+Всё в прошивке статическое: без `new`/`delete`, без контейнеров, без RTTI и
+исключений. Консоль — USART2 (PA2/PA3, 115200 8N1), отладка — ST-Link по SWD.
 
-В проекте **две цели** (обе собираются по умолчанию):
+## Что делает прошивка
 
-* **`hello_stm32f4`** — чистый bare-metal «Hello, world!» без ОС.
-* **`hello_rtos`** — тот же startup/CMSIS/board-код, но поверх RTOS
-  **scmRTOS v5.2.0**: три совместно работающих процесса, event flags,
-  mutex, системный таймер и idle-hook. Ядро scmRTOS лежит (vendored) в
-  `third_party/scmrtos/`. Подробности — в разделе
-  [Demo scmRTOS](#demo-scmrtos-цель-hello_rtos) ниже.
+* **pr0 `led-1hz`** — раз в секунду переключает индикатор таймера (PD14) по
+  событию из SysTick-ISR.
+* **pr1 `tick-500ms`** — раз в 500 мс будит процесс console через event flag.
+* **pr2 `console`** — по этому событию переключает heartbeat (PD12).
+* **pr3 `esp-at`** — поднимает AT-линию с ESP32-C3, входит в WiFi, открывает
+  TCP-сервер (`AT+CIPSERVER`) и обслуживает HTTP-запросы, управляя **D2** (PA1).
 
-## Что внутри
+Плата — DevEBox STM32F4XX M (STM32F407VET6): пользовательский светодиод на ней
+один, **D2 на PA1**. PD12, PD14 и PD15 — обычные контакты гребёнок, их мигания
+видны внешним светодиодом или логическим анализатором.
 
-| Путь | Назначение |
+Подключение модуля и отладчика показано ниже, дальше — слои ПО, сборка,
+прошивка и тесты.
+
+## Архитектура подключений
+
+### STM32 ↔ ESP32-C3: USART3, четыре провода
+
+![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
+
+* Сигналы перекрёстные: PC10 (TX контроллера) → GPIO20 (RX модуля),
+  PC11 (RX контроллера) ← GPIO21 (TX модуля). AF7, без flow control.
+* Общий GND обязателен; питание модуля — с запасом (всплески WiFi до ~500 мА).
+* STM32 не управляет RST/BOOT модуля: связь только по UART, прошивка модуля —
+  заводская ESP-AT.
+
+| Линия | Пин STM32 | Режим | Назначение |
+| --- | --- | --- | --- |
+| `USART3_TX` | PC10 | AF7, VeryHigh | команды и данные к ESP32-C3 |
+| `USART3_RX` | PC11 | AF7, VeryHigh, pull-up | ответы, `+IPD`, `CONNECT` |
+| `USART2_TX` | PA2 | AF7 | консоль, 115200 8N1 |
+| `USART2_RX` | PA3 | AF7, pull-up | консоль (вход) |
+| D2 (web) | PA1 | выход, **sink** | управляется со страницы, активный низкий |
+
+**Скорость линии.** Стартует на **115200**, после входа в WiFi поднимается
+через `AT+UART_CUR` до **460800**, затем до **921600** — с проверкой `AT` на
+каждом шаге. `AT+UART_CUR` не сохраняется в модуле: сброс питания возвращает
+115200, поэтому «застрять» на несовместимой скорости нельзя. На 921600 при
+APB1 = 42 МГц `BRR = 46` (погрешность ≈ −0.9 %, в пределах допуска USART).
+Текущее значение доступно как `EspUart::baud()` и уходит на страницу.
+
+### ST-Link ↔ STM32: SWD
+
+![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.svg)
+
+Минимум — GND, SWDIO (PA13), SWCLK (PA14); NRST помогает при «connect under
+reset», SWO (PB3) нужен только для trace. Прошивка и отладка работают без
+дополнительного питания от ST-Link, если плата уже запитана.
+
+## Архитектура ПО
+
+Каждый слой знает только нижележащий. Приложение работает с `WebTransport`,
+адаптер ESP-AT — с `EspUart`, транспорт — с фасадом `Uart`, и только фасад
+трогает регистры.
+
+![hello_rtos: слоистая архитектура](docs/rtos-layers.svg)
+
+| Слой | Ключевые файлы | Отвечает за |
+| --- | --- | --- |
+| Приложение | `src-rtos/web/web_server.*` | bring-up и цикл «принять → ответить», единственный эффект — `Led` |
+| Маршрутизация | `src-rtos/web/web_router.*`, `web/assets/` | путь + состояние LED → HTML, JSON, `/ip`, картинки, 404 |
+| Шов транспорта | `src-rtos/web_transport.h` | `open()` / `receive()` / `respond()` / `link_speed()` |
+| Адаптер ESP-AT | `src-rtos/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
+| Кодек AT | `src-rtos/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
+| Транспорт | `src-rtos/esp_uart.*`, `rx_ring.h` | USART3, RX-прерывание, SPSC-кольцо 1024 Б |
+| Драйверы | `src-rtos/uart.*`, `pin.h` | фасад регистров USART, типизированные GPIO-линии |
+| CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, базовые типы Cortex-M4F |
+
+`WebServer`, `WebRouter`, `EspAt` и `RxRing` не знают ни ОС, ни регистров —
+поэтому тот же код собирается и тестируется на хосте. `EspAtBridge`,
+`EspUart`, `Uart` и `Pin` работают с USART3, NVIC и BSRR и проверяются на плате.
+
+### Процессы и синхронизация
+
+![Процессы, прерывания и синхронизация](docs/rtos-processes.svg)
+
+| Процесс | Приоритет | Стек | Что делает |
+| --- | --- | --- | --- |
+| `TProcLed` (`pr0`) | высший | 1024 Б | ждёт `timer_event` (1 Гц из SysTick-ISR), `BlinkService` на PD14 |
+| `TProcTick` (`pr1`) | | 256 Б | `OS::sleep(500)`, затем `tick_event.signal()` |
+| `TProcConsole` (`pr2`) | | 1024 Б | ждёт `tick_event`, `BlinkService` на PD12 |
+| `TProcEsp` (`pr3`) | низший | 4096 Б | `WebServer::run()`: ESP-AT, WiFi, HTTP на :80, LED D2 |
+
+Механизмы ОС, которые задействованы:
+
+* **приоритеты и вытеснение** — четыре процесса, idle-процесс последний;
+* **`OS::sleep()`** — вместо busy-wait: паузы и таймауты AT;
+* **event flags** — `timer_event` (ISR → процесс, `signal_isr()`),
+  `tick_event` (процесс → процесс, `signal()`), `esp_rx_event` (ISR → процесс);
+* **system timer hook** — `OS::system_timer_user_hook()` делит 1 кГц до 1 Гц;
+* **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`;
+* **mutex** — `Log::printf()` сериализует консольный вывод между процессами.
+
+SysTick принадлежит ОС, поэтому в `src-rtos/board.cpp` нет `delay_ms()`:
+все ожидания — `OS::sleep()` и event flags. USART3 RX работает на приоритете
+NVIC 14 (выше SysTick и PendSV): байт попадает в кольцо даже пока процесс
+спит, а `esp_rx_event.wait(1)` будит его на следующем тике.
+
+### Путь HTTP-запроса
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Браузер
+    participant E as ESP32-C3 · ESP-AT
+    participant A as EspAtBridge
+    participant S as WebServer
+    participant R as WebRouter
+    participant L as LedService
+
+    B->>E: GET /api/led/toggle HTTP/1.1
+    E-->>A: +IPD,id,len: GET /api/led/toggle HTTP/1.1
+    Note over A: EspAt::parse_ipd()<br/>EspAt::http_get_path()
+    A-->>S: receive() → conn_id, path
+    S->>R: dispatch(path, led, ssid, ip, link_speed())
+    R-->>S: Response{LedToggle, 200 OK, JSON}
+    S->>L: set(apply(action, now))
+    S->>A: respond(conn_id, "200 OK", body)
+    A->>E: AT+CIPSEND=id,len + данные (куски ≤ 1024 Б)
+    E-->>B: HTTP/1.1 200 OK + JSON
+
+    Note over E,A: +IPD, пришедший во время CIPSEND,<br/>кладётся в очередь (6 записей)
+```
+
+Браузер открывает несколько соединений сразу (страница, `/cat`, `/api/status`,
+favicon), и запрос может прийти в момент, когда адаптер ждёт ответа на
+`AT+CIPSEND`. Такие `+IPD` не выбрасываются: адаптер складывает их в очередь, а
+сервер забирает после текущего ответа. Маршруты перечислены ниже.
+
+Маршруты:
+
+| Путь | Ответ |
 | --- | --- |
-| `src/startup.c` | Reset_Handler, таблица векторов, копирование `.data`, обнуление `.bss`, вызов конструкторов |
-| `src/board.cpp` | PLL 8 МГц → 168 МГц, GPIO, USART2, SysTick-задержка |
-| `src/main.cpp` | bare-metal hello world (цель `hello_stm32f4`) |
-| `src/retarget.c` | `_write()` → USART2, чтобы работал `printf()` |
-| `src-rtos/main.cpp` | demo scmRTOS: 4 процесса + WiFi-шлюз на ESP32-C3 с мини HTTP-сервером (цель `hello_rtos`) |
-| `src-rtos/scmRTOS_CONFIG.h`, `scmRTOS_TARGET_CFG.h`, `scmRTOS_extensions.h` | конфигурация ОС под проект |
-| `third_party/scmrtos/` | vendored ядро scmRTOS v5.2.0 (`core/`) + порт Cortex-M4F GCC (`port/cortex/mx-gcc/`) |
-| `cmsis/` | CMSIS Core V4.30 + `stm32f4xx.h` (взяты из `scmrtos-sample-projects`) |
-| `ld/STM32F407VG.ld` | 1 МБ flash, 128 КБ RAM, 64 КБ CCM |
-| `cmake/arm-none-eabi.cmake` | toolchain-файл для CMake/CLion |
-| `CMakePresets.json` | пресеты `stm32-debug` и `stm32-release` |
+| `GET /` | статус-страница (шаблон в FLASH, данные подтягивает JS) |
+| `GET /api/status` | JSON: `{"ssid":"…","ip":"…","uart":921600,"led":0}` |
+| `GET /api/led/on`, `/off`, `/toggle` | меняет D2 и возвращает новый статус |
+| `GET /led/on`, `/off`, `/toggle` | то же, но отдаёт страницу |
+| `GET /ip` | IP станции текстом |
+| `GET /cat`, `/cat.jpg`, `/cat-broken`, `/favicon.ico`, `/favicon.png` | статика из FLASH |
+| любой другой | HTML-страница 404: кот с треснувшей платой в разбитом дата-центре, запрошенный путь и ссылки назад |
 
-## Требования
+Скорость линии на странице (`UART · ESP32-C3`, от `115.2 kbit/s` до
+`921.6 kbit/s`) проходит путь `EspUart::baud()` → `WebTransport::link_speed()`
+→ поле `uart` в JSON → JS-форматтер `kbit/s`.
 
-* CLion 2024.2+ (поддерживает CMake Presets) либо CMake ≥ 3.21;
-* Arm GNU Toolchain (`arm-none-eabi-gcc`) — любая сборка; путь к ней задаётся
-  ниже (в проект не зашивается).
-
-Toolchain ищется в таком порядке: `-DARM_GNU_TOOLCHAIN_PATH=...`,
-переменная окружения `ARM_GNU_TOOLCHAIN_PATH`, затем `PATH`.
-Переменная указывает на каталог, **внутри которого есть `bin/`**.
-
-Рекомендуемый способ — project-local, без правки окружения пользователя:
-*Settings → Build, Execution, Deployment → CMake → (профиль) → CMake options*:
+## Структура проекта
 
 ```text
--DARM_GNU_TOOLCHAIN_PATH=<каталог тулчейна>
+hello-stm32f4/
+├── CMakeLists.txt              # цели hello_rtos (и legacy hello_stm32f4)
+├── CMakePresets.json           # stm32-debug / stm32-release (в git)
+├── CMakeUserPresets.json       # локальные пути и WiFi-креды (в .gitignore)
+├── cmake/arm-none-eabi.cmake   # toolchain-файл CMake
+├── ld/STM32F407VG.ld           # 1 МБ FLASH, 128 КБ RAM, 64 КБ CCM
+├── cmsis/                      # CMSIS Core + stm32f4xx.h
+├── third_party/
+│   ├── scmrtos/                # vendored scmRTOS 5.2.0 + порт Cortex-M4F GCC
+│   └── doctest/doctest.h       # vendored doctest 2.4.11
+├── src-rtos/                   # единственное дерево исходников прошивки
+│   ├── startup.c, retarget.c   # Reset_Handler, векторы, printf → USART2
+│   ├── board.cpp, board.h      # PLL 8 → 168 МГц, GPIO, USART2
+│   ├── pin.h                   # типизированный GPIO-пин
+│   ├── uart.h, uart.cpp        # фасад над регистрами USART
+│   ├── esp_uart.h/.cpp         # USART3 + RX-прерывание
+│   ├── rx_ring.h               # SPSC-кольцо на 1024 Б
+│   ├── esp_at.h/.cpp           # аппаратно-независимый кодек ESP-AT
+│   ├── esp_at_bridge.h/.cpp    # WebTransport поверх ESP-AT
+│   ├── web_transport.h         # шов «канал связи»
+│   ├── web/                    # WebServer, WebRouter, assets/ (страницы, кошка, favicon)
+│   ├── service/                # LedService, BlinkService
+│   ├── service.h, led.h        # интерфейсы слоёв (заголовки в корне)
+│   ├── log.h/.cpp              # printf под общим мьютексом
+│   ├── main.cpp                # процессы и объекты синхронизации
+│   └── scmRTOS_*.h             # конфигурация ОС под проект
+├── tests/                      # отдельный CMake-проект хост-тестов
+└── docs/                       # SVG-схемы, используемые в этом README
 ```
 
-То же добавить в профиль Release. Хранится в `.idea`, систему не трогает.
-Страницу *Settings → Toolchains* для кросс-сборки трогать не нужно:
-компиляторы задаёт `cmake/arm-none-eabi.cmake`, а подсказки кода берутся
-из `compile_commands.json`.
+Правило раскладки: интерфейсные заголовки лежат в корне модуля
+(`web_transport.h`, `service.h`, `led.h`), реализации — в подпапках
+(`web/`, `service/`), подключаются с префиксом папки (`web/web_server.h`).
 
-Если хочется, чтобы переменная была в любой консоли (опционально):
+## Сборка
 
-```bat
-setx ARM_GNU_TOOLCHAIN_PATH "<каталог тулчейна>"
+### Требования
+
+* CLion 2024.2+ (понимает CMake Presets) или CMake ≥ 3.21;
+* Arm GNU Toolchain (`arm-none-eabi-gcc`), **Ninja** для консольной сборки;
+* для прошивки — OpenOCD (или STM32CubeProgrammer);
+* для хост-тестов — нативный C++17-компилятор (g++/clang++) и Ninja.
+
+Пути к тулчейну, OpenOCD и WiFi-кредам в проект **не зашиты** — они задаются
+локально через пресет-пользователя, `.env` или `-D`-аргументы.
+
+### Пресеты
+
+| Пресет | Build directory | Назначение |
+| --- | --- | --- |
+| `stm32-debug` | `build/debug` | Debug, `-Og -g3`, цель `hello_rtos` |
+| `stm32-release` | `build/release` | Release, `-O2 -g` |
+
+`CMakeUserPresets.json` (в `.gitignore`) наследует базовый пресет и подставляет
+окружение, ничего не коммитя:
+
+```json
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "stm32-debug local",
+      "inherits": "stm32-debug",
+      "environment": {
+        "ARM_GNU_TOOLCHAIN_PATH": "<каталог тулчейна с bin/>",
+        "OPENOCD_PATH": "<openocd.exe или его каталог>",
+        "WIFI_SSID": "<ssid>",
+        "WIFI_PASS": "<пароль>"
+      }
+    }
+  ]
+}
 ```
 
-затем перезапустить CLion.
+### В CLion
 
-## Сборка в CLion
+1. *File → Open* → каталог проекта; CLion подхватит `CMakePresets.json`.
+2. Выбери пресет **STM32F407 · Debug** (свой вариант из
+   `CMakeUserPresets.json` с путями).
+3. *Build → Build Project*. Артефакты — в `build/debug/`: `hello_rtos.elf`,
+   `.hex`, `.bin`, `.map`.
+4. В конфигурации запуска/отладки выбери цель **`hello_rtos`**.
 
-1. *File → Open* → каталог `hello-stm32f4`.
-2. CLion подхватит `CMakePresets.json`; выбери пресет **STM32F407 · Debug**
-   (или **Release**).
-3. *Build → Build Project*. Собираются **обе цели**; результат в `build/debug/`:
-   `hello_stm32f4.elf` и `hello_rtos.elf` (рядом `.hex`, `.bin`, `.map`).
-   В конфигурации запуска/отладки выбирай нужную цель (`hello_stm32f4` или
-   `hello_rtos`).
+Базовый `CMakePresets.json` собирает обе цели; `hello_stm32f4` — старый
+bare-metal пример из `src-bare/`, он остаётся в репозитории, но к этой
+прошивке отношения не имеет.
 
-Если CLion не использует пресеты, задай в профиле CMake:
-*CMake options*: `-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake`,
-*Build directory*: `build/debug`.
-
-## Сборка из консоли
+### Из консоли
 
 ```bash
 export ARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
+export OPENOCD_PATH="<openocd или его каталог>"
+export WIFI_SSID="<ssid>"
+export WIFI_PASS="<пароль>"
+
 cmake --preset stm32-debug
 cmake --build --preset stm32-debug                 # обе цели
-cmake --build --preset stm32-debug --target hello_rtos   # только RTOS-demo
+cmake --build build/debug --target hello_rtos       # только шлюз
 ```
 
-Для Ninja вне CLion нужен `ninja` в `PATH` (в CLion он встроенный).
+Без переменной окружения путь можно передать cache-аргументом:
 
-> Пресет берёт `ARM_GNU_TOOLCHAIN_PATH` из окружения, поэтому в консоли нужен
-> `export` выше. Альтернатива без переменной окружения — передать путь
-> cache-аргументом при ручной конфигурации (toolchain-файл пробрасывает его
-> и во внутренние `try_compile`-проверки CMake):
->
-> ```bash
-> cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
->       -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
->       -DARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
-> cmake --build build/debug
-> ```
-
-## Прошивка и проверка
-
-Плата на STM32F4xx, ST-Link подключён по SWD:
-
-![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.png)
-
-Любой из вариантов:
-
-```bat
-REM STM32CubeProgrammer CLI
-STM32_Programmer_CLI -c port=SWD -w build\debug\hello_stm32f4.hex -v -rst
-
-REM OpenOCD
-openocd -f interface/stlink.cfg -f target/stm32f4x.cfg ^
-        -c "program build/debug/hello_stm32f4.elf verify reset exit"
+```bash
+cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+      -DARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
+cmake --build build/debug --target hello_rtos
 ```
 
-Терминал: COM-порт USB-UART на PA2/PA3, **115200 8N1**, без flow control. Должно
-появиться:
+### WiFi-креды
 
-```text
-Hello, world!
-STM32F407VG @ 168 MHz, USART2 @ 115200 8N1
-Hello from STM32F4! tick = 0
-Hello from STM32F4! tick = 1
-...
+SSID и пароль попадают в прошивку только как строковые литералы
+`WIFI_SSID_STRING` / `WIFI_PASS_STRING`. Источники — `environment` в
+`CMakeUserPresets.json`, `.env` (читает CLion) или `-DWIFI_SSID=… -DWIFI_PASS=…`.
+Все три файла/способа лежат вне git; в репозитории остаются только плейсхолдеры
+`YOUR_WIFI_SSID` / `YOUR_WIFI_PASSWORD`, и с ними шлюз просто не подключится.
+Поддерживается только **2.4 ГГц**.
+
+### Артефакты и размер
+
+```
+FLASH  ≈ 76.3 КБ (7.5 % от 1 МБ)
+RAM    ≈ 11.5 КБ (9.0 % от 128 КБ)
 ```
 
-Одновременно раз в секунду переключаются LEDs LD3–LD6 (PD12–PD15).
+Это Debug-сборка; линкер сообщает FLASH 78 176 Б, RAM 11 800 Б. В RAM входят
+стеки процессов (1024 + 256 + 1024 + 4096 Б), кольцо 1024 Б, объекты ядра и
+статические буферы. Обе страницы и обе картинки-маскота лежат во FLASH.
 
-### Build & flash в один клик (цели `flash_*`)
+## Прошивка и отладка
 
-Чтобы собрать и прошить плату одной кнопкой (без подключения отладчика),
-в проекте есть CMake-цели **`flash_hello_stm32f4`** и **`flash_hello_rtos`**.
-Каждая сначала пересобирает свою прошивку, затем пишет её по SWD через OpenOCD
-и делает сброс (`program … verify reset exit`).
+### Сборка + прошивка одной целью
 
-Путь к OpenOCD не зашит в проект. `OPENOCD_PATH` может указывать **либо на сам
-`openocd(.exe)`, либо на каталог** (тогда бинарник ищется в `bin/`). Задать его
-можно любым способом:
-
-* в CLion — строкой в проектном `.env` (это единственный вариант, который работает
-  с **CMake Presets**, где поле *CMake options* игнорируется):
-
-  ```dotenv
-  OPENOCD_PATH=<путь к openocd.exe>
-  ```
-
-* `-DOPENOCD_PATH=...` в *CMake options* профиля (если пресеты не используются);
-* обычной переменной окружения `OPENOCD_PATH`;
-* либо просто добавив `openocd` в `PATH`.
-
-Если OpenOCD не найден, цели `flash_*` не создаются (CMake печатает строку
-статуса). Точно так же через `.env` задаётся и `ARM_GNU_TOOLCHAIN_PATH`.
-
-**В CLion:**
-
-1. Добавь `OPENOCD_PATH=...` в `.env` проекта (рядом с `ARM_GNU_TOOLCHAIN_PATH`).
-2. *Tools → CMake → Reset Cache and Reload Project* — в логе появится
-   `OpenOCD: …/openocd.exe (flash_* targets enabled)`.
-3. В выпадающем списке таргетов (на верхней панели) выбери **`flash_hello_rtos`**
-   (или `flash_hello_stm32f4`) и нажми **Build** (молоток / `Ctrl+F9`).
-   Прошивка соберётся, зальётся в плату и запустится; лог OpenOCD — в окне сборки.
-
-**Из консоли** (после конфигурации, подхватившей `OPENOCD_PATH`):
+Если OpenOCD найден (через `OPENOCD_PATH` или `PATH`), CMake создаёт цель
+`flash_hello_rtos`: она пересобирает ELF, прошивает по SWD и сбрасывает плату.
 
 ```bash
 cmake --build build/debug --target flash_hello_rtos
-cmake --build build/debug --target flash_hello_stm32f4
 ```
 
-Это именно «build + flash + run». Для пошаговой отладки (останов на точках)
-используй *Embedded GDB Server* ниже.
+В CLion — выбрать `flash_hello_rtos` в списке целей и нажать Build.
+Параметры интерфейса/чипа по умолчанию:
+`-f interface/stlink.cfg -f target/stm32f4x.cfg`; при другом пробнике их
+переопределяет `-DOPENOCD_BOARD_ARGS=...`.
 
-### Отладка в CLion (F5)
-
-Нужен OpenOCD с поддержкой ST-Link; путь к нему задаётся переменной
-`OPENOCD_PATH` (см. выше) и в проект не зашивается.
-
-1. *Settings → Build, Execution, Deployment → Embedded Development*:
-   укажи путь к `openocd.exe` (чтобы CLion сам его находил).
-2. *Run → Edit Configurations → «+» → Embedded GDB Server*:
-   * **Executable / target** — цель `hello_stm32f4` (или `build/debug/hello_stm32f4.elf`);
-   * **GDB** — `<каталог тулчейна>\bin\arm-none-eabi-gdb.exe`;
-   * **GDB server** — `<путь к openocd.exe>`;
-   * **аргументы сервера** — `-f interface/stlink.cfg -f target/stm32f4x.cfg`);
-   * **Download executable** — включено (flash + reset).
-3. F5: CLion соберёт, прошьёт и остановится на точках останова.
-
-Прошивка без CLion:
-
-```bat
-<путь к openocd.exe> -f interface/stlink.cfg -f target/stm32f4x.cfg ^
-        -c "program build/debug/hello_stm32f4.elf verify reset exit"
-```
-
-## Demo scmRTOS (цель `hello_rtos`)
-
-Вторая цель показывает «магию ОС» поверх того же startup/CMSIS/board-кода:
-несколько независимо работающих процессов, синхронизацию и планирование, а
-заодно и прикладную задачу — **ESP32-C3 работает интернет-шлюзом**. Четвёртый
-процесс поднимает модуль по AT-командам, входит в точку доступа и держит мини
-HTTP-сервер; страница сервера управляет светодиодом D2. Используется
-**scmRTOS v5.2.0** (ядро + порт Cortex-M4F GCC vendored в `third_party/scmrtos/`,
-конфигурация — в `src-rtos/`).
-
-Подключение ESP32-C3 к STM32 — четыре провода по USART3 (115200 8N1, без flow control):
-
-![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.png)
-
-Четыре процесса (в порядке убывания приоритета; `pr0` — наивысший):
-
-| Процесс | Приоритет | Что делает |
-| --- | --- | --- |
-| `TProcLed` | `pr0` | ждёт событие `timer_event` (1 Гц из ISR SysTick) и переключает индикатор таймера на PD14 |
-| `TProcTick` | `pr1` | `OS::sleep(500)`, затем выставляет event flag `tick_event` (процесс → процесс) |
-| `TProcConsole` | `pr2` | ждёт `tick_event` и переключает heartbeat-светодиод **D1** на PD12 |
-| `TProcEsp` | `pr3` | ведёт AT-линию с ESP32-C3 по USART3, входит в WiFi и обслуживает HTTP-запросы, управляя светодиодом **D2** на PA1 |
-
-Продемонстрированные механизмы ОС:
-
-* **приоритеты и вытеснение** — четыре процесса с разными приоритетами;
-* **`OS::sleep()`** — кооперативные паузы вместо busy-wait;
-* **event flags** — `tick_event` (процесс→процесс) и `timer_event`
-  (ISR→процесс, через `signal_isr()`);
-* **mutex** — `uart_mutex` сериализует `printf()`, чтобы строки из разных
-  мест не перемешивались;
-* **system timer hook** — `OS::system_timer_user_hook()` делит 1 кГц SysTick
-  до 1 Гц;
-* **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`,
-  когда все процессы спят.
-
-> Важно: в этой цели SysTick принадлежит ОС (1 кГц, 1 мс тик). Поэтому
-> `delay_ms()` из `board.cpp` здесь **не используется** — все паузы через
-> `OS::sleep()` / event flags. `board_init()` по-прежнему настраивает часы,
-> GPIO и USART2.
-
-Ожидаемый вывод в терминал (115200 8N1): приветственный баннер, затем
-служебные строки процесса `TProcEsp` — статус AT-линии, вход в WiFi, адрес
-сервера и приём HTTP-запросов:
-
-```text
-scmRTOS demo on STM32F407VG @ 168 MHz
-pr0=timer LED, pr1=ticker, pr2=heartbeat LED, pr3=esp-at
-[esp ] AT -> OK (link up, 1 tries)
-[esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
-[esp ] HTTP server on http://192.168.1.42/ (port 80)
-[esp ] GET / -> served
-[esp ] GET /api/led/toggle -> served
-...
-```
-
-Светодиоды на этой плате: **D1** (PD12) мигает ~2 Гц от 500 мс «heartbeat» —
-его видно; **D2** (PA1, схема sink — активный низкий уровень) зажигается и
-гаснет со страницы HTTP-сервера. Индикаторы таймера (PD14) и состояния
-AT-линии (PD15) разведены на порты GPIOD, но физически светодиодов на них нет.
-
-Размер (Debug, проверено): FLASH ≈ 46 КБ (4.4 %), RAM ≈ 11 КБ (8.4 %).
-Стеки процессов — 1024+256+1024+4096 Б (`TProcLed`/`TProcTick`/`TProcConsole`/
-`TProcEsp`), плюс embedded-страница и картинка-маскот в FLASH.
-
-### Прошивка `hello_rtos`
+### Вручную
 
 ```bat
 REM OpenOCD
-<путь к openocd.exe> -f interface/stlink.cfg -f target/stm32f4x.cfg ^
+openocd -f interface/stlink.cfg -f target/stm32f4x.cfg ^
         -c "program build/debug/hello_rtos.elf verify reset exit"
 
 REM STM32CubeProgrammer CLI
 STM32_Programmer_CLI -c port=SWD -w build\debug\hello_rtos.hex -v -rst
 ```
 
-Отладка F5 настраивается так же, как для `hello_stm32f4` (см. выше), — только
-в *Executable / target* выбери цель **`hello_rtos`**.
+### Отладка в CLion (F5)
 
-## Под другую плату/чип
+*Settings → Build, Execution, Deployment → Embedded Development*: укажи
+`openocd.exe`. Затем *Run → Edit Configurations → «+» → Embedded GDB Server*:
 
-* Скрипт линкера: `ld/STM32F407VG.ld` (размеры Flash/RAM, адреса).
-* Тактирование и пины: `src/board.cpp` (`HSE_VALUE` передаётся из
-  `CMakeLists.txt`, вывод — USART2 PA2/PA3).
-* Таблица векторов: `src/startup.c` (для F401/F411 нужен свой набор
-  прерываний и другой линкер-скрипт).
+* **Executable / target** — `hello_rtos` (или `build/debug/hello_rtos.elf`);
+* **GDB** — `<тулчейн>\bin\arm-none-eabi-gdb.exe`;
+* **GDB server** — `openocd.exe`, аргументы
+  `-f interface/stlink.cfg -f target/stm32f4x.cfg`;
+* **Download executable** — включено (flash + reset).
+
+Сборка Debug содержит `-g3` и `scmRTOS_DEBUG_ENABLE = 1`, поэтому в отладчике
+доступны стеки и объекты ожидания по процессам.
+
+### Консоль
+
+USART2 на PA2/PA3, **115200 8N1**, без flow control. Ожидаемый вывод:
+
+```text
+scmRTOS demo on STM32F407VG @ 168 MHz
+pr0=timer LED, pr1=ticker, pr2=heartbeat LED, pr3=esp-at
+[esp ] AT -> OK (link up, UART 115200)
+[esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
+[esp ] UART 460800 (4x, volatile)
+[esp ] UART 921600 (8x, volatile)
+[esp ] HTTP server on http://192.168.1.42/ (port 80)
+[esp ] GET / -> served
+[esp ] GET /api/status -> served
+[esp ] GET /api/led/toggle -> served
+```
+
+Если точка доступа не поднялась, процесс `pr3` повторяет bring-up раз в 3 с и
+пишет причину (`AT -> NO OK`, `WIFI join failed`). Heartbeat на PD12 мигает
+каждые 500 мс; **D2** (PA1) меняет состояние со страницы.
+
+## Хост-тесты (doctest + CTest)
+
+`tests/` — отдельный CMake-проект, который собирается **нативным**
+компилятором и ничего не прошивает. В него попадает ровно тот же код, что
+уходит в `hello_rtos`: `esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`
+и `rx_ring.h`. Подменяются только две вещи, невозможные на хосте:
+
+* `tests/os_shim/scmRTOS.h` — заглушка `OS::sleep()` без планировщика;
+* `tests/log_stub.cpp` — `Log::printf()` запоминает последнюю строку.
+
+Швы `WebTransport` и `Led` в тестах реализуются фиктивными объектами со
+скриптом запросов и записью ответов. Всего — **47 тестовых кейсов**.
+
+| Файл | Предмет |
+| --- | --- |
+| `tests/esp_at_test.cpp` | сборка строк AT, CRLF, переполнение и ресинхронизация, классификация `OK`/`ERROR`/`FAIL`/`> `/`+IPD`/`+CWJAP:n`, `AT+CIPSEND=<id>,<len>`, HTTP-заголовки, разбор `GET <path> HTTP/…` |
+| `tests/rx_ring_test.cpp` | FIFO-порядок, точная ёмкость, отказ при переполнении, перенос индексов, `reset()` |
+| `tests/web_router_test.cpp` | каждый маршрут, состояние LED «до/после», скорость линии в JSON, экранирование SSID, 404, отказ вместо обрезанного JSON |
+| `tests/web_server_test.cpp` | цикл «приём → маршрут → ответ» на фиктивном транспорте, эффект на LED, строка лога, неудачная отправка |
+
+Запуск (хостовые `g++`/`ninja` задаются в `tests/CMakeUserPresets.json`,
+он в `.gitignore`):
+
+```bash
+cd tests
+cmake --preset host-local
+cmake --build --preset host-local
+ctest --preset host-local
+```
+
+Без пресетов — одной командой из корня:
+
+```bat
+g++ -std=c++17 -Wall -Wextra -Wshadow -Isrc-rtos -Itests -Itests/os_shim -Ithird_party/doctest ^
+    tests/test_main.cpp tests/log_stub.cpp tests/esp_at_test.cpp tests/rx_ring_test.cpp ^
+    tests/web_router_test.cpp tests/web_server_test.cpp ^
+    src-rtos/esp_at.cpp src-rtos/web/web_router.cpp src-rtos/web/web_server.cpp ^
+    src-rtos/web/assets/index_page.cpp src-rtos/web/assets/not_found_page.cpp ^
+    src-rtos/web/assets/cat_image.cpp src-rtos/web/assets/cat_broken_image.cpp ^
+    src-rtos/web/assets/favicon_image.cpp -o build/host_tests.exe && build/host_tests.exe
+```
+
+Полезные ключи doctest: `-ts=web_router` (набор), `-tc="*404*"` (кейс),
+`-s` (показать проверки), `--list-test-cases`.
+
+## Драйверы: `Pin` и `Uart`
+
+Регистровые операции собраны в двух небольших классах, чтобы прикладной код
+читался как описание железа. Инициализация USART3 целиком выглядит так:
+
+```cpp
+constexpr Pin kPinTx{Pin::Port::C, 10};                 // USART3_TX
+constexpr Pin kPinRx{Pin::Port::C, 11};                 // USART3_RX
+constexpr Uart kUart{Uart::Instance::Usart3, 42'000'000u};  // APB1
+
+kPinTx.configure_af(7, Pin::Speed::VeryHigh);
+kPinRx.configure_af(7, Pin::Speed::VeryHigh, Pin::Pull::Up);
+kUart.begin(115'200u, /*rx_interrupt=*/true);           // 8N1, RXNEIE
+```
+
+`Uart::begin()` сам сбрасывает `CR1/CR2/CR3` (8 бит данных, 1 стоп-бит, без
+flow control), считает `BRR` из `PCLK` и включает `TE | RE | RXNEIE | UE`.
+Приложение больше не пишет в регистры USART — ни в `init()`, ни в ISR:
+
+* `Pin` — порт + номер и именованные `Mode`/`Speed`/`Pull`, AF-настройка,
+  запись одним битом через `BSRRL`/`BSRRH`;
+* `Uart` — `begin()`, `set_baud()`, `write()`, `write_byte()`, `read()`;
+  ожидание `TXE`/`TC` и обработка `RXNE`/`ORE` спрятаны внутри.
+
+Проект использует C++17 по полной: `enum class`, `constexpr`-объекты,
+`[[nodiscard]]`, `noexcept`, разделители разрядов (`42'000'000u`),
+шаблонные процессы `OS::process<prN, stack_bytes>`. Сборка идёт с
+`-fno-exceptions -fno-rtti`; динамической памяти нет ни в прошивке, ни в тестах.
+
+## Под другую плату или чип
+
+* Скрипт линкера: `ld/STM32F407VG.ld` (адреса и размеры областей).
+* Тактирование, пины, консоль: `src-rtos/board.cpp`; частота кварца задаётся
+  `HSE_VALUE` в `CMakeLists.txt`.
+* Таблица векторов и startup: `src-rtos/startup.c`.
+* Пробник/чип для OpenOCD: `-DOPENOCD_BOARD_ARGS=…`.
+* Для 5 ГГц или другого модуля меняется только реализация `WebTransport` —
+  сервер и маршрутизация останутся прежними.
+
+## Вендоринг и лицензии
+
+* scmRTOS v5.2.0 — MIT, `third_party/scmrtos/` (ядро + порт Cortex-M4F GCC).
+* doctest 2.4.11 — MIT, один заголовок `third_party/doctest/doctest.h`.
+* CMSIS Core и `stm32f4xx.h` взяты из `scmrtos-sample-projects`.

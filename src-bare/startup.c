@@ -14,6 +14,14 @@ extern unsigned long __ctors_end__;
 
 extern int main(void);
 
+/*
+ * C++ static-init glue normally lives in crtbegin, which -nostartfiles omits.
+ * It is passed to __cxa_atexit for globals with non-trivial destructors; no
+ * exit() ever runs here, but the reference has to resolve at link time.
+ */
+__attribute__((visibility("hidden")))
+void *__dso_handle = 0;
+
 void Reset_Handler(void);
 void Default_Handler(void);
 

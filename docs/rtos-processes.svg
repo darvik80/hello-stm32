@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="960" viewBox="0 0 1500 960">
+  <defs>
+    <marker id="arrowDown" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="960" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
+      Процессы, прерывания и синхронизация
+    </text>
+    <text x="60" y="84" font-size="17" fill="#475569">
+      Четыре процесса scmRTOS, event flags от ISR и от процессов, SysTick принадлежит ОС.
+    </text>
+
+    <!-- ================= column 1: SysTick -> pr0 ================= -->
+    <rect x="60" y="120" width="440" height="110" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="120" width="440" height="34" rx="12" fill="#1d4ed8"/>
+    <rect x="60" y="142" width="440" height="12" fill="#1d4ed8"/>
+    <text x="80" y="143" font-size="15" font-weight="700" fill="#ffffff">SysTick · 1 кГц</text>
+    <text x="80" y="178" font-size="13.5" fill="#334155">OS::system_timer_user_hook()</text>
+    <text x="80" y="200" font-size="13.5" fill="#334155">делитель 1000 → событие 1 Гц</text>
+
+    <line x1="280" y1="230" x2="280" y2="268" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="100" y="270" width="360" height="64" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
+    <text x="280" y="296" font-size="15" font-weight="700" fill="#3730a3" text-anchor="middle">timer_event · TEventFlag</text>
+    <text x="280" y="316" font-size="12" fill="#4338ca" text-anchor="middle">signal_isr() из прерывания</text>
+
+    <line x1="280" y1="334" x2="280" y2="372" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="60" y="374" width="440" height="116" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="80" y="402" font-size="17" font-weight="700" fill="#0f172a">pr0 · led-1hz · 1024 Б</text>
+    <text x="80" y="428" font-size="13.5" fill="#475569">timer_event.wait()</text>
+    <text x="80" y="450" font-size="13.5" fill="#475569">BlinkService::tick() → PD14</text>
+    <text x="80" y="472" font-size="12" fill="#94a3b8">PD14 — контакт гребёнки, светодиода на плате нет</text>
+
+    <rect x="60" y="516" width="440" height="86" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 6"/>
+    <text x="80" y="546" font-size="17" font-weight="700" fill="#334155">idle · __WFI()</text>
+    <text x="80" y="570" font-size="13" fill="#64748b">процессор спит, пока все процессы ждут событий</text>
+    <text x="80" y="590" font-size="13" fill="#64748b">стек idle — 100 слов</text>
+
+    <!-- ================= column 2: pr1 -> tick_event -> pr2 ================= -->
+    <rect x="530" y="120" width="440" height="140" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="550" y="150" font-size="17" font-weight="700" fill="#0f172a">pr1 · tick-500ms · 256 Б</text>
+    <text x="550" y="176" font-size="13.5" fill="#475569">OS::sleep(500)</text>
+    <text x="550" y="198" font-size="13.5" fill="#475569">tick_event.signal()</text>
+    <text x="550" y="222" font-size="12" fill="#94a3b8">процесс → процесс, без ISR</text>
+
+    <line x1="750" y1="260" x2="750" y2="298" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="570" y="300" width="360" height="64" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="2"/>
+    <text x="750" y="326" font-size="15" font-weight="700" fill="#3730a3" text-anchor="middle">tick_event · TEventFlag</text>
+    <text x="750" y="346" font-size="12" fill="#4338ca" text-anchor="middle">сигнал каждые 500 мс</text>
+
+    <line x1="750" y1="364" x2="750" y2="402" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="530" y="404" width="440" height="116" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="550" y="432" font-size="17" font-weight="700" fill="#0f172a">pr2 · console · 1024 Б</text>
+    <text x="550" y="458" font-size="13.5" fill="#475569">tick_event.wait()</text>
+    <text x="550" y="480" font-size="13.5" fill="#475569">BlinkService::tick() → PD12</text>
+    <text x="550" y="502" font-size="12" fill="#94a3b8">PD12 — контакт гребёнки, светодиода на плате нет</text>
+
+    <rect x="530" y="542" width="440" height="60" rx="10" fill="#ecfdf5" stroke="#34d399" stroke-width="1.5"/>
+    <text x="550" y="566" font-size="13.5" fill="#065f46">Здесь показан весь путь «сон → событие → действие»:</text>
+    <text x="550" y="588" font-size="13.5" fill="#065f46">ни один процесс не крутится в busy-wait.</text>
+
+    <!-- ================= column 3: USART3 ISR -> pr3 ================= -->
+    <rect x="1000" y="120" width="440" height="140" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="1000" y="120" width="440" height="34" rx="12" fill="#0e7490"/>
+    <rect x="1000" y="142" width="440" height="12" fill="#0e7490"/>
+    <text x="1020" y="143" font-size="15" font-weight="700" fill="#ffffff">USART3 RX · каждое прерывание</text>
+    <text x="1020" y="178" font-size="13.5" fill="#334155">USART3_IRQHandler() · OS::TISRW</text>
+    <text x="1020" y="200" font-size="13.5" fill="#334155">EspUart::handle_rx_isr() → кольцо 1024 Б</text>
+    <text x="1020" y="224" font-size="12" fill="#94a3b8">приоритет NVIC 14, выше SysTick и PendSV</text>
+
+    <line x1="1220" y1="260" x2="1220" y2="298" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="1040" y="300" width="360" height="64" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="2"/>
+    <text x="1220" y="326" font-size="15" font-weight="700" fill="#155e75" text-anchor="middle">esp_rx_event · TEventFlag</text>
+    <text x="1220" y="346" font-size="12" fill="#0e7490" text-anchor="middle">signal_isr() на каждый байт</text>
+
+    <line x1="1220" y1="364" x2="1220" y2="402" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
+
+    <rect x="1000" y="404" width="440" height="180" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="1020" y="432" font-size="17" font-weight="700" fill="#0f172a">pr3 · esp-at · 4096 Б</text>
+    <text x="1020" y="458" font-size="13.5" fill="#475569">WebServer::run()</text>
+    <text x="1020" y="480" font-size="13.5" fill="#475569">EspAtBridge → EspUart → USART3</text>
+    <text x="1020" y="502" font-size="13.5" fill="#475569">WiFi + AT+CIPSERVER на :80</text>
+    <text x="1020" y="524" font-size="13.5" fill="#475569">LED D2 на PA1 (sink, активный низкий)</text>
+    <text x="1020" y="552" font-size="12" fill="#94a3b8">пока ждёт байт, спит на 1 мс и просыпается по событию</text>
+    <text x="1020" y="572" font-size="12" fill="#94a3b8">байты за это время не теряются — их держит кольцо</text>
+
+    <!-- ================= memo ================= -->
+    <rect x="60" y="640" width="1380" height="280" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+    <text x="88" y="676" font-size="20" font-weight="700" fill="#0f172a">Механизмы scmRTOS в работе</text>
+
+    <g font-size="14.5" fill="#334155">
+      <text x="88" y="714">• Приоритеты и вытеснение: pr0 → pr1 → pr2 → pr3, idle — последний.</text>
+      <text x="88" y="744">• Event flags: ISR → процесс (signal_isr) и процесс → процесс (signal).</text>
+      <text x="88" y="774">• SysTick принадлежит ОС: delay_ms() в src-rtos/ нет,</text>
+      <text x="104" y="798">паузы — только OS::sleep() и ожидание событий.</text>
+      <text x="88" y="834">• Стеки статические: 1024 + 256 + 1024 + 4096 Б + idle.</text>
+      <text x="88" y="864">• Mutex: Log::printf() сериализует вывод из всех процессов.</text>
+
+      <text x="790" y="714">• USART3 RX: прерывание на каждый байт, SPSC-кольцо на 1024 Б,</text>
+      <text x="806" y="738">поэтому HTTP-запрос не теряется, пока процесс спит.</text>
+      <text x="790" y="774">• Wake-up на байт: esp_rx_event.wait(1) в цикле EspAtBridge.</text>
+      <text x="790" y="810">• SysTick-хук делит 1 кГц до 1 Гц для pr0;</text>
+      <text x="806" y="834">idle-hook уводит ядро в WFI, когда все спят.</text>
+      <text x="790" y="870">• Debug-сборка scmRTOS собирает стеки и объекты ожидания по процессам.</text>
+    </g>
+  </g>
+</svg>
