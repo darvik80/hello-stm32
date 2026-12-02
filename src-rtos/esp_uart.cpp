@@ -1,8 +1,8 @@
 #include "esp_uart.h"
 
-#include "pin.h"
+#include "driver/pin.h"
+#include "driver/uart.h"
 #include "stm32f4xx.h"
-#include "uart.h"
 
 namespace {
 constexpr uint32_t kPclk1Hz = 42'000'000u;   // APB1 clock (same domain as USART3)

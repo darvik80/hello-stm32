@@ -4,7 +4,7 @@
 
 #include <sys/stat.h>
 
-#include "board.h"
+#include "board/board.h"
 
 int _write(int file, char *ptr, int len)
 {

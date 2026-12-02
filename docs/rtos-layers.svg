@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1160" viewBox="0 0 1500 1160">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1254" viewBox="0 0 1500 1254">
   <defs>
     <marker id="arrowDown" viewBox="0 0 10 10" refX="8" refY="5"
             markerWidth="8" markerHeight="8" orient="auto-start-reverse">
@@ -7,7 +7,7 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="1500" height="1160" fill="#ffffff"/>
+  <rect x="0" y="0" width="1500" height="1254" fill="#ffffff"/>
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
@@ -117,25 +117,35 @@
     <rect x="60" y="894" width="12" height="84" rx="6" fill="#1d4ed8"/>
     <text x="92" y="926" font-size="19" font-weight="700" fill="#0f172a">Драйверы · Uart + Pin</text>
     <text x="92" y="952" font-size="13.5" fill="#475569">
-      uart.cpp, pin.h · фасад регистров USART (8N1, BRR, TXE/TC/RXNE) и типизированные GPIO-линии
+      driver/uart.cpp, driver/pin.h · фасад регистров USART (8N1, BRR, TXE/TC/RXNE) и типизированные GPIO-линии
     </text>
     <rect x="1272" y="921" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
     <text x="1342" y="941" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
 
     <!-- ================= layer 8 ================= -->
     <rect x="60" y="988" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-    <rect x="60" y="988" width="12" height="84" rx="6" fill="#64748b"/>
-    <text x="92" y="1020" font-size="19" font-weight="700" fill="#0f172a">CMSIS · stm32f4xx.h, core_cm4.h</text>
+    <rect x="60" y="988" width="12" height="84" rx="6" fill="#334155"/>
+    <text x="92" y="1020" font-size="19" font-weight="700" fill="#0f172a">BSP · startup, board, retarget</text>
     <text x="92" y="1046" font-size="13.5" fill="#475569">
-      cmsis/ · определения регистров и битов, NVIC, __WFI, базовые типы Cortex-M4F
+      board/ · векторы и Reset_Handler (.data, .bss, .init_array), PLL 8 → 168 МГц, GPIO, USART2, printf → _write
     </text>
     <rect x="1272" y="1015" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
     <text x="1342" y="1035" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
 
-    <text x="60" y="1116" font-size="14.5" fill="#475569">
+    <!-- ================= layer 9 ================= -->
+    <rect x="60" y="1082" width="1380" height="84" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <rect x="60" y="1082" width="12" height="84" rx="6" fill="#64748b"/>
+    <text x="92" y="1114" font-size="19" font-weight="700" fill="#0f172a">CMSIS · stm32f4xx.h, core_cm4.h</text>
+    <text x="92" y="1140" font-size="13.5" fill="#475569">
+      cmsis/ · определения регистров и битов, NVIC, __WFI, базовые типы Cortex-M4F
+    </text>
+    <rect x="1272" y="1109" width="140" height="30" rx="15" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="1342" y="1129" font-size="12" font-weight="700" fill="#9a3412" text-anchor="middle">только MCU</text>
+
+    <text x="60" y="1210" font-size="14.5" fill="#475569">
       WebServer, WebRouter, EspAt и RxRing собираются и под MCU, и нативным компилятором: на хосте подменяются только ОС и консоль.
     </text>
-    <text x="60" y="1140" font-size="14.5" fill="#475569">
+    <text x="60" y="1234" font-size="14.5" fill="#475569">
       EspAtBridge, EspUart, Uart и Pin работают с USART3, NVIC и BSRR — их поведение проверяется на плате.
     </text>
   </g>

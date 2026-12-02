@@ -7,7 +7,7 @@
 
 #include "esp_uart.h"
 #include "esp_at.h"
-#include "pin.h"
+#include "driver/pin.h"
 #include "web_transport.h"
 
 /**

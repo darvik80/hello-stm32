@@ -10,16 +10,17 @@ constexpr uint32_t kPclk1Hz  = 42000000u;   // APB1 = SYSCLK / 4
 constexpr uint32_t kUartBaud = 115200u;
 constexpr uint8_t  kUart2Af  = 7;           // AF7 = USART2 on PA2/PA3
 
-constexpr uint32_t kLeds = 0xFu << 12;      // PD12..PD15
+constexpr uint32_t kLeds = 0xFu << 12;      // the header lines PD12..PD15
 
-// Board lines, named where they are bound instead of buried in shifts.
+// Indicator lines on the GPIO headers, named where they are bound instead of
+// buried in shifts. The board has a single user LED: D2 on PA1 below.
 constexpr Pin kLedPins[] = {
     {Pin::Port::D, 12},
     {Pin::Port::D, 13},
     {Pin::Port::D, 14},
     {Pin::Port::D, 15},
 };
-constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, driven by the RTOS target
+constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, the only on-board LED
 constexpr Pin kUart2Tx{Pin::Port::A, 2};
 constexpr Pin kUart2Rx{Pin::Port::A, 3};
 
@@ -68,11 +69,11 @@ void init_leds()
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN | RCC_AHB1ENR_GPIOAEN;
 
-    // PD12..PD15 as general purpose outputs.
+    // The four header indicator lines as general purpose outputs.
     for (const Pin& pin : kLedPins)
         pin.configure(Pin::Mode::Output);
 
-    // D2, the web-controlled LED, is on PA1 in sink mode: it lights when the
+    // D2, the only on-board LED, is on PA1 in sink mode: it lights when the
     // pin is pulled low. Drive it as a push-pull output and release it high so
     // the LED starts off. PA1 is otherwise unused (USART2 sits on PA2/PA3).
     kLedWeb.configure(Pin::Mode::Output);

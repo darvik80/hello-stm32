@@ -1,8 +1,8 @@
 #ifndef LED_SERVICE_H
 #define LED_SERVICE_H
 
+#include "driver/pin.h"
 #include "led.h"
-#include "pin.h"
 #include "service.h"
 
 /**

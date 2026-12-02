@@ -27,12 +27,12 @@
 #include <cstdio>
 
 #include "stm32f4xx.h"   // __WFI
-#include "board.h"       // board_init(), uart retarget via _write()
+#include "board/board.h"   // board_init(), uart retarget via _write()
 #include <scmRTOS.h>
 
 #include "esp_uart.h"    // USART3 (PC10/PC11) interrupt-driven transport to the ESP32-C3
 #include "esp_at_bridge.h"  // WebTransport adapter implementing ESP-AT over EspUart
-#include "pin.h"            // typed GPIO line for the LED services
+#include "driver/pin.h"    // typed GPIO line for the LED services
 #include "web/web_server.h"  // transport-agnostic mini HTTP server (process pr3)
 #include "service/led_service.h"    // one GPIO LED behind a service
 #include "service/blink_service.h"  // periodic blink of an LedService

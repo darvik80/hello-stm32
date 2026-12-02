@@ -1,8 +1,8 @@
-#include "board.h"
+#include "board/board.h"
 
-#include "pin.h"
+#include "driver/pin.h"
+#include "driver/uart.h"
 #include "stm32f4xx.h"
-#include "uart.h"
 
 namespace {
 
@@ -12,14 +12,15 @@ constexpr uint8_t  kUart2Af  = 7;             // AF7 = USART2 on PA2/PA3
 
 constexpr Uart kUart2{Uart::Instance::Usart2, kPclk1Hz};
 
-// Board lines, named where they are bound instead of buried in shifts.
+// Indicator lines on the GPIO headers, named where they are bound instead of
+// buried in shifts. The board has a single user LED: D2 on PA1 below.
 constexpr Pin kLedPins[] = {
     {Pin::Port::D, 12},
     {Pin::Port::D, 13},
     {Pin::Port::D, 14},
     {Pin::Port::D, 15},
 };
-constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, web-controlled
+constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, the only on-board LED
 constexpr Pin kUart2Tx{Pin::Port::A, 2};
 constexpr Pin kUart2Rx{Pin::Port::A, 3};
 
@@ -68,7 +69,7 @@ void init_leds()
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN | RCC_AHB1ENR_GPIOAEN;
 
-    // PD12..PD15 as general purpose outputs.
+    // The four header indicator lines as general purpose outputs.
     for (const Pin& pin : kLedPins)
         pin.configure(Pin::Mode::Output);
 

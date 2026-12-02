@@ -77,7 +77,8 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 | Адаптер ESP-AT | `src-rtos/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
 | Кодек AT | `src-rtos/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
 | Транспорт | `src-rtos/esp_uart.*`, `rx_ring.h` | USART3, RX-прерывание, SPSC-кольцо 1024 Б |
-| Драйверы | `src-rtos/uart.*`, `pin.h` | фасад регистров USART, типизированные GPIO-линии |
+| Драйверы | `src-rtos/driver/` (`uart.*`, `pin.h`) | фасад регистров USART, типизированные GPIO-линии |
+| BSP | `src-rtos/board/` (`startup.c`, `board.*`, `retarget.c`) | векторы и `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
 | CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, базовые типы Cortex-M4F |
 
 `WebServer`, `WebRouter`, `EspAt` и `RxRing` не знают ни ОС, ни регистров —
@@ -105,7 +106,7 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 * **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`;
 * **mutex** — `Log::printf()` сериализует консольный вывод между процессами.
 
-SysTick принадлежит ОС, поэтому в `src-rtos/board.cpp` нет `delay_ms()`:
+SysTick принадлежит ОС, поэтому в `src-rtos/board/board.cpp` нет `delay_ms()`:
 все ожидания — `OS::sleep()` и event flags. USART3 RX работает на приоритете
 NVIC 14 (выше SysTick и PendSV): байт попадает в кольцо даже пока процесс
 спит, а `esp_rx_event.wait(1)` будит его на следующем тике.
@@ -171,10 +172,8 @@ hello-stm32f4/
 │   ├── scmrtos/                # vendored scmRTOS 5.2.0 + порт Cortex-M4F GCC
 │   └── doctest/doctest.h       # vendored doctest 2.4.11
 ├── src-rtos/                   # единственное дерево исходников прошивки
-│   ├── startup.c, retarget.c   # Reset_Handler, векторы, printf → USART2
-│   ├── board.cpp, board.h      # PLL 8 → 168 МГц, GPIO, USART2
-│   ├── pin.h                   # типизированный GPIO-пин
-│   ├── uart.h, uart.cpp        # фасад над регистрами USART
+│   ├── board/                  # BSP: startup.c, board.*, retarget.c
+│   ├── driver/                 # pin.h, uart.h/.cpp — GPIO-линии и регистры USART
 │   ├── esp_uart.h/.cpp         # USART3 + RX-прерывание
 │   ├── rx_ring.h               # SPSC-кольцо на 1024 Б
 │   ├── esp_at.h/.cpp           # аппаратно-независимый кодек ESP-AT
@@ -192,7 +191,8 @@ hello-stm32f4/
 
 Правило раскладки: интерфейсные заголовки лежат в корне модуля
 (`web_transport.h`, `service.h`, `led.h`), реализации — в подпапках
-(`web/`, `service/`), подключаются с префиксом папки (`web/web_server.h`).
+(`board/`, `driver/`, `web/`, `service/`), подключаются с префиксом папки
+(`board/board.h`, `driver/uart.h`, `web/web_server.h`).
 
 ## Сборка
 
@@ -281,11 +281,11 @@ SSID и пароль попадают в прошивку только как с
 ### Артефакты и размер
 
 ```
-FLASH  ≈ 76.3 КБ (7.5 % от 1 МБ)
+FLASH  ≈ 76.4 КБ (7.5 % от 1 МБ)
 RAM    ≈ 11.5 КБ (9.0 % от 128 КБ)
 ```
 
-Это Debug-сборка; линкер сообщает FLASH 78 176 Б, RAM 11 800 Б. В RAM входят
+Это Debug-сборка; линкер сообщает FLASH 78 192 Б, RAM 11 800 Б. В RAM входят
 стеки процессов (1024 + 256 + 1024 + 4096 Б), кольцо 1024 Б, объекты ядра и
 статические буферы. Обе страницы и обе картинки-маскота лежат во FLASH.
 
@@ -428,9 +428,9 @@ flow control), считает `BRR` из `PCLK` и включает `TE | RE | R
 ## Под другую плату или чип
 
 * Скрипт линкера: `ld/STM32F407VG.ld` (адреса и размеры областей).
-* Тактирование, пины, консоль: `src-rtos/board.cpp`; частота кварца задаётся
+* Тактирование, пины, консоль: `src-rtos/board/board.cpp`; частота кварца задаётся
   `HSE_VALUE` в `CMakeLists.txt`.
-* Таблица векторов и startup: `src-rtos/startup.c`.
+* Таблица векторов и startup: `src-rtos/board/startup.c`.
 * Пробник/чип для OpenOCD: `-DOPENOCD_BOARD_ARGS=…`.
 * Для 5 ГГц или другого модуля меняется только реализация `WebTransport` —
   сервер и маршрутизация останутся прежними.

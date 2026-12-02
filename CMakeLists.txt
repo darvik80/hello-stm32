@@ -109,22 +109,24 @@ configure_fw_target(hello_stm32f4)
 #   pr2 heartbeat  - BlinkService on PD12, driven by the tick event
 #   pr3 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
 #                    esp_at_bridge.*, which adapts ESP-AT onto esp_uart.*
-#                    (USART3 PC10/PC11) driven by the uart.* register facade;
+#                    (USART3 PC10/PC11) driven by the driver/uart.* register
+#                    facade and the driver/pin.h GPIO line type;
 #                    esp_at.* is the hardware-free codec, web_router.* the
-#                    hardware-free routing, service/ the LEDs, log.* the console
+#                    hardware-free routing, service/ the LEDs, board/ the BSP
+#                    (startup, clocks, console retarget), log.* the console
 #
 # Kernel + Cortex-M4F GCC port are vendored under third_party/scmrtos.
-# This target's startup, board, retarget and pin code live in src-rtos/, not in
-# src-bare/: the RTOS owns SysTick and has no delay_ms()/led_toggle().
+# This target's BSP and driver code live under src-rtos/, not in src-bare/:
+# the RTOS owns SysTick and has no delay_ms()/led_toggle().
 #------------------------------------------------------------------------------
 set(SCMRTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scmrtos)
 
 add_executable(hello_rtos
-  src-rtos/startup.c
-  src-rtos/board.cpp
-  src-rtos/retarget.c
+  src-rtos/board/startup.c
+  src-rtos/board/board.cpp
+  src-rtos/board/retarget.c
   src-rtos/main.cpp
-  src-rtos/uart.cpp
+  src-rtos/driver/uart.cpp
   src-rtos/esp_at.cpp
   src-rtos/esp_at_bridge.cpp
   src-rtos/esp_uart.cpp
