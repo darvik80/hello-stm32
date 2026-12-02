@@ -24,7 +24,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
 endif()
 
-set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32F407VG.ld)
+set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/ld/STM32F407VE.ld)
 
 if(NOT CMAKE_OBJCOPY)
   find_program(CMAKE_OBJCOPY arm-none-eabi-objcopy REQUIRED)
@@ -102,12 +102,11 @@ target_include_directories(hello_stm32f4 PRIVATE
 configure_fw_target(hello_stm32f4)
 
 #------------------------------------------------------------------------------
-# Target 2: scmRTOS demo (four cooperating processes)
+# Target 2: scmRTOS demo (three cooperating processes)
 #
-#   pr0 led-1hz    - BlinkService on PD14, driven by the SysTick-hook 1 Hz flag
-#   pr1 tick-500ms - OS::sleep(500), signals the console process
-#   pr2 heartbeat  - BlinkService on PD12, driven by the tick event
-#   pr3 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
+#   pr0 tick-500ms - OS::sleep(500), signals the blink process
+#   pr1 heartbeat  - BlinkService on PD12, driven by the tick event
+#   pr2 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
 #                    esp_at_bridge.*, which adapts ESP-AT onto esp_uart.*
 #                    (USART3 PC10/PC11) driven by the driver/uart.* register
 #                    facade and the driver/pin.h GPIO line type;

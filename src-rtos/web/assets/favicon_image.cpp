@@ -4,7 +4,7 @@
  * @brief cogitor.dev brand mark (hexagon logo) as a multi-size ICO favicon.
  *
  * Rendered from the cogitor.dev inline SVG at 16/32/48 px and packed as an ICO;
- * the pr3 HTTP server streams it verbatim as image/x-icon at GET /favicon.ico.
+ * the HTTP server streams it verbatim as image/x-icon at GET /favicon.ico.
  */
 #include "web/assets/favicon_image.h"
 

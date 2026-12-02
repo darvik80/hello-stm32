@@ -4,7 +4,7 @@
  * @brief The plasticine-cat mascot JPEG, compiled into FLASH and served at GET /cat.
  *
  * Generated from an authored raster image; see cat_image.cpp. Kept as raw JPEG
- * bytes so the pr3 HTTP server can stream it as image/jpeg without any decoder.
+ * bytes so the HTTP server can stream it as image/jpeg without any decoder.
  */
 #ifndef CAT_IMAGE_H
 #define CAT_IMAGE_H

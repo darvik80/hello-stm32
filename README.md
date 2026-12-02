@@ -1,7 +1,7 @@
-# hello_rtos — WiFi-шлюз на STM32F407VG под scmRTOS
+# hello_rtos — WiFi-шлюз на STM32F407VET6 под scmRTOS
 
-Прошивка `hello_rtos`: STM32F407VG (Cortex-M4F, 168 МГц) работает под
-**scmRTOS v5.2.0**, держит четыре процесса и превращает ESP32-C3 (прошивка
+Прошивка `hello_rtos`: STM32F407VET6 (Cortex-M4F, 168 МГц) работает под
+**scmRTOS v5.2.0**, держит три процесса и превращает ESP32-C3 (прошивка
 **ESP-AT**) в WiFi-шлюз. На плате поднимается мини-HTTP-сервер на порту 80:
 веб-страница показывает SSID, IP и **текущую скорость линии STM32 ↔ ESP32-C3**,
 а кнопки на ней зажигают и гасят светодиод **D2** (PA1). Тот же процесс
@@ -12,16 +12,15 @@
 
 ## Что делает прошивка
 
-* **pr0 `led-1hz`** — раз в секунду переключает индикатор таймера (PD14) по
-  событию из SysTick-ISR.
-* **pr1 `tick-500ms`** — раз в 500 мс будит процесс console через event flag.
-* **pr2 `console`** — по этому событию переключает heartbeat (PD12).
-* **pr3 `esp-at`** — поднимает AT-линию с ESP32-C3, входит в WiFi, открывает
+* **pr0 `tick-500ms`** — раз в 500 мс будит процесс heartbeat через event flag.
+* **pr1 `heartbeat`** — по этому событию переключает PD12.
+* **pr2 `esp-at`** — поднимает AT-линию с ESP32-C3, входит в WiFi, открывает
   TCP-сервер (`AT+CIPSERVER`) и обслуживает HTTP-запросы, управляя **D2** (PA1).
 
 Плата — DevEBox STM32F4XX M (STM32F407VET6): пользовательский светодиод на ней
-один, **D2 на PA1**. PD12, PD14 и PD15 — обычные контакты гребёнок, их мигания
-видны внешним светодиодом или логическим анализатором.
+один, **D2 на PA1**. PD12 (heartbeat) и PD15 (состояние AT-линии) — обычные
+контакты гребёнок, их мигания видны внешним светодиодом или логическим
+анализатором.
 
 Подключение модуля и отладчика показано ниже, дальше — слои ПО, сборка,
 прошивка и тесты.
@@ -91,18 +90,16 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 
 | Процесс | Приоритет | Стек | Что делает |
 | --- | --- | --- | --- |
-| `TProcLed` (`pr0`) | высший | 1024 Б | ждёт `timer_event` (1 Гц из SysTick-ISR), `BlinkService` на PD14 |
-| `TProcTick` (`pr1`) | | 256 Б | `OS::sleep(500)`, затем `tick_event.signal()` |
-| `TProcConsole` (`pr2`) | | 1024 Б | ждёт `tick_event`, `BlinkService` на PD12 |
-| `TProcEsp` (`pr3`) | низший | 4096 Б | `WebServer::run()`: ESP-AT, WiFi, HTTP на :80, LED D2 |
+| `TProcTick` (`pr0`) | высший | 256 Б | `OS::sleep(500)`, затем `tick_event.signal()` |
+| `TProcBlink` (`pr1`) | | 1024 Б | ждёт `tick_event`, `BlinkService` на PD12 |
+| `TProcEsp` (`pr2`) | низший | 4096 Б | `WebServer::run()`: ESP-AT, WiFi, HTTP на :80, LED D2 |
 
 Механизмы ОС, которые задействованы:
 
-* **приоритеты и вытеснение** — четыре процесса, idle-процесс последний;
+* **приоритеты и вытеснение** — три процесса, idle-процесс последний;
 * **`OS::sleep()`** — вместо busy-wait: паузы и таймауты AT;
-* **event flags** — `timer_event` (ISR → процесс, `signal_isr()`),
-  `tick_event` (процесс → процесс, `signal()`), `esp_rx_event` (ISR → процесс);
-* **system timer hook** — `OS::system_timer_user_hook()` делит 1 кГц до 1 Гц;
+* **event flags** — `tick_event` (процесс → процесс, `signal()`),
+  `esp_rx_event` (ISR → процесс, `signal_isr()`);
 * **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`;
 * **mutex** — `Log::printf()` сериализует консольный вывод между процессами.
 
@@ -162,30 +159,34 @@ favicon), и запрос может прийти в момент, когда а
 
 ```text
 hello-stm32f4/
-├── CMakeLists.txt              # цели hello_rtos (и legacy hello_stm32f4)
+├── CMakeLists.txt              # цели hello_rtos и hello_stm32f4
 ├── CMakePresets.json           # stm32-debug / stm32-release (в git)
 ├── CMakeUserPresets.json       # локальные пути и WiFi-креды (в .gitignore)
 ├── cmake/arm-none-eabi.cmake   # toolchain-файл CMake
-├── ld/STM32F407VG.ld           # 1 МБ FLASH, 128 КБ RAM, 64 КБ CCM
+├── ld/STM32F407VE.ld           # 512 КБ FLASH, 128 КБ RAM, 64 КБ CCM
 ├── cmsis/                      # CMSIS Core + stm32f4xx.h
 ├── third_party/
 │   ├── scmrtos/                # vendored scmRTOS 5.2.0 + порт Cortex-M4F GCC
 │   └── doctest/doctest.h       # vendored doctest 2.4.11
-├── src-rtos/                   # единственное дерево исходников прошивки
+├── src-rtos/                   # исходники прошивки hello_rtos
 │   ├── board/                  # BSP: startup.c, board.*, retarget.c
 │   ├── driver/                 # pin.h, uart.h/.cpp — GPIO-линии и регистры USART
-│   ├── esp_uart.h/.cpp         # USART3 + RX-прерывание
-│   ├── rx_ring.h               # SPSC-кольцо на 1024 Б
+│   ├── service/                # LedService, BlinkService
+│   ├── web/                    # web_server.*, web_router.*
+│   │   └── assets/             # страницы и картинки как байтовые массивы во FLASH
 │   ├── esp_at.h/.cpp           # аппаратно-независимый кодек ESP-AT
 │   ├── esp_at_bridge.h/.cpp    # WebTransport поверх ESP-AT
+│   ├── esp_uart.h/.cpp         # USART3 + RX-прерывание
+│   ├── rx_ring.h               # SPSC-кольцо на 1024 Б
 │   ├── web_transport.h         # шов «канал связи»
-│   ├── web/                    # WebServer, WebRouter, assets/ (страницы, кошка, favicon)
-│   ├── service/                # LedService, BlinkService
 │   ├── service.h, led.h        # интерфейсы слоёв (заголовки в корне)
 │   ├── log.h/.cpp              # printf под общим мьютексом
 │   ├── main.cpp                # процессы и объекты синхронизации
 │   └── scmRTOS_*.h             # конфигурация ОС под проект
+├── src-bare/                   # отдельное дерево голой металлы: startup.c,
+│                               # board.*, retarget.c, pin.h, main.cpp
 ├── tests/                      # отдельный CMake-проект хост-тестов
+│   └── os_shim/scmRTOS.h       # заглушка ядра для сборки нативным компилятором
 └── docs/                       # SVG-схемы, используемые в этом README
 ```
 
@@ -281,12 +282,12 @@ SSID и пароль попадают в прошивку только как с
 ### Артефакты и размер
 
 ```
-FLASH  ≈ 76.4 КБ (7.5 % от 1 МБ)
-RAM    ≈ 11.5 КБ (9.0 % от 128 КБ)
+FLASH  ≈ 76.1 КБ (14.9 % от 512 КБ)
+RAM    ≈ 10.5 КБ (8.2 % от 128 КБ)
 ```
 
-Это Debug-сборка; линкер сообщает FLASH 78 192 Б, RAM 11 800 Б. В RAM входят
-стеки процессов (1024 + 256 + 1024 + 4096 Б), кольцо 1024 Б, объекты ядра и
+Это Debug-сборка; линкер сообщает FLASH 77 896 Б, RAM 10 712 Б. В RAM входят
+стеки процессов (256 + 1024 + 4096 Б), кольцо 1024 Б, объекты ядра и
 статические буферы. Обе страницы и обе картинки-маскота лежат во FLASH.
 
 ## Прошивка и отладка
@@ -335,8 +336,8 @@ STM32_Programmer_CLI -c port=SWD -w build\debug\hello_rtos.hex -v -rst
 USART2 на PA2/PA3, **115200 8N1**, без flow control. Ожидаемый вывод:
 
 ```text
-scmRTOS demo on STM32F407VG @ 168 MHz
-pr0=timer LED, pr1=ticker, pr2=heartbeat LED, pr3=esp-at
+scmRTOS demo on STM32F407VET6 @ 168 MHz
+pr0=ticker, pr1=PD12 blink, pr2=esp-at
 [esp ] AT -> OK (link up, UART 115200)
 [esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
 [esp ] UART 460800 (4x, volatile)
@@ -347,7 +348,7 @@ pr0=timer LED, pr1=ticker, pr2=heartbeat LED, pr3=esp-at
 [esp ] GET /api/led/toggle -> served
 ```
 
-Если точка доступа не поднялась, процесс `pr3` повторяет bring-up раз в 3 с и
+Если точка доступа не поднялась, процесс `pr2` повторяет bring-up раз в 3 с и
 пишет причину (`AT -> NO OK`, `WIFI join failed`). Heartbeat на PD12 мигает
 каждые 500 мс; **D2** (PA1) меняет состояние со страницы.
 
@@ -427,7 +428,7 @@ flow control), считает `BRR` из `PCLK` и включает `TE | RE | R
 
 ## Под другую плату или чип
 
-* Скрипт линкера: `ld/STM32F407VG.ld` (адреса и размеры областей).
+* Скрипт линкера: `ld/STM32F407VE.ld` (адреса и размеры областей).
 * Тактирование, пины, консоль: `src-rtos/board/board.cpp`; частота кварца задаётся
   `HSE_VALUE` в `CMakeLists.txt`.
 * Таблица векторов и startup: `src-rtos/board/startup.c`.

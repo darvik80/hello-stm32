@@ -25,10 +25,10 @@ typedef uint_fast32_t tick_count_t;
 
 //------------------------------------------------------------------------------
 //
-//    Number of user processes. This demo declares four (pr0, pr1, pr2, pr3).
+//    Number of user processes. This demo declares three (pr0, pr1, pr2).
 //    Must be less than 31.
 //
-#define  scmRTOS_PROCESS_COUNT                  4
+#define  scmRTOS_PROCESS_COUNT                  3
 
 //-----------------------------------------------------------------------------
 //
@@ -45,10 +45,10 @@ typedef uint_fast32_t tick_count_t;
 
 //-----------------------------------------------------------------------------
 //
-//    System Timer hook: we define OS::system_timer_user_hook() to derive a
-//    1 Hz software event from the 1 kHz SysTick.
+//    System Timer hook: not needed - the demo's periodic work is driven by
+//    OS::sleep() and by the USART3 receive interrupt, not by a SysTick divider.
 //
-#define  scmRTOS_SYSTIMER_HOOK_ENABLE       1
+#define  scmRTOS_SYSTIMER_HOOK_ENABLE       0
 
 //-----------------------------------------------------------------------------
 //

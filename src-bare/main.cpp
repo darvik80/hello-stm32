@@ -9,7 +9,7 @@ int main()
     setvbuf(stdout, nullptr, _IONBF, 0);
 
     std::printf("\r\nHello, world!\r\n");
-    std::printf("STM32F407VG @ 168 MHz, USART2 @ 115200 8N1\r\n");
+    std::printf("STM32F407VET6 @ 168 MHz, USART2 @ 115200 8N1\r\n");
 
     unsigned long tick = 0;
     for (;;)

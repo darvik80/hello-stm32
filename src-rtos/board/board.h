@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Clocks, the indicator lines (PD12..PD15 plus D2 on PA1) and USART2
+/* Clocks, the indicator lines (PD12, PD15 plus D2 on PA1) and USART2
  * (115200 8N1) for the RTOS target. */
 void board_init(void);
 

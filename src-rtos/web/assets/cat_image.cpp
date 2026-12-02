@@ -4,7 +4,7 @@
  * @brief Plasticine-cat mascot (snowy forest, holding an STM32) as raw JPEG bytes.
  *
  * Authored raster cropped to the cat and resized to 320x320, JPEG-encoded; the
- * pr3 HTTP server streams it verbatim as image/jpeg at GET /cat, so no decoder
+ * HTTP server streams it verbatim as image/jpeg at GET /cat, so no decoder
  * runs on the device.
  */
 #include "web/assets/cat_image.h"

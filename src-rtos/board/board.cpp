@@ -12,12 +12,10 @@ constexpr uint8_t  kUart2Af  = 7;             // AF7 = USART2 on PA2/PA3
 
 constexpr Uart kUart2{Uart::Instance::Usart2, kPclk1Hz};
 
-// Indicator lines on the GPIO headers, named where they are bound instead of
-// buried in shifts. The board has a single user LED: D2 on PA1 below.
+// Indicator lines on the GPIO headers: PD12 heartbeat, PD15 AT link. The board
+// has a single user LED: D2 on PA1 below.
 constexpr Pin kLedPins[] = {
     {Pin::Port::D, 12},
-    {Pin::Port::D, 13},
-    {Pin::Port::D, 14},
     {Pin::Port::D, 15},
 };
 constexpr Pin kLedWeb{Pin::Port::A, 1};    // D2, the only on-board LED
@@ -69,7 +67,7 @@ void init_leds()
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIODEN | RCC_AHB1ENR_GPIOAEN;
 
-    // The four header indicator lines as general purpose outputs.
+    // The header indicator lines as general purpose outputs.
     for (const Pin& pin : kLedPins)
         pin.configure(Pin::Mode::Output);
 

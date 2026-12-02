@@ -5,7 +5,7 @@
  *
  * Image-to-image variant of cat_image: the cat sits in an abandoned data center
  * aisle, toppled racks and cables around it, the PCB in its paws fractured and
- * smouldering. Resized to 320x320 and JPEG-encoded; the pr3 HTTP server streams
+ * smouldering. Resized to 320x320 and JPEG-encoded; the HTTP server streams
  * it verbatim as image/jpeg at GET /cat-broken for the 404 page, so no decoder
  * runs on the device.
  */

@@ -1,5 +1,5 @@
 /*
- * Startup code for STM32F407VG (Cortex-M4F).
+ * Startup code for STM32F407VET6 (Cortex-M4F).
  * Vector table layout follows the STM32F40_41xxx interrupt map.
  */
 

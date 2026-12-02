@@ -20,32 +20,26 @@
     <!-- ================= processes band ================= -->
     <rect x="60" y="120" width="1380" height="168" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
     <text x="84" y="150" font-size="17" font-weight="700" fill="#0f172a">
-      scmRTOS v5.2.0 · четыре процесса, статические стеки
+      scmRTOS v5.2.0 · три процесса, статические стеки
     </text>
 
     <!-- pr0 -->
-    <rect x="84" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="100" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr0 · led-1hz</text>
-    <text x="100" y="214" font-size="12.5" fill="#475569">стек 1024 Б</text>
-    <text x="100" y="236" font-size="12.5" fill="#475569">timer_event 1 Гц → PD14</text>
+    <rect x="84" y="162" width="430" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="100" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr0 · tick-500ms</text>
+    <text x="100" y="214" font-size="12.5" fill="#475569">стек 256 Б</text>
+    <text x="100" y="236" font-size="12.5" fill="#475569">OS::sleep(500) → tick_event</text>
 
     <!-- pr1 -->
-    <rect x="420" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="436" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr1 · tick-500ms</text>
-    <text x="436" y="214" font-size="12.5" fill="#475569">стек 256 Б</text>
-    <text x="436" y="236" font-size="12.5" fill="#475569">OS::sleep(500) → tick_event</text>
+    <rect x="530" y="162" width="430" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="546" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr1 · heartbeat</text>
+    <text x="546" y="214" font-size="12.5" fill="#475569">стек 1024 Б</text>
+    <text x="546" y="236" font-size="12.5" fill="#475569">tick_event → PD12</text>
 
     <!-- pr2 -->
-    <rect x="756" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="772" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr2 · console</text>
-    <text x="772" y="214" font-size="12.5" fill="#475569">стек 1024 Б</text>
-    <text x="772" y="236" font-size="12.5" fill="#475569">tick_event → PD12</text>
-
-    <!-- pr3 -->
-    <rect x="1092" y="162" width="324" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-    <text x="1108" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr3 · esp-at</text>
-    <text x="1108" y="214" font-size="12.5" fill="#475569">стек 4096 Б</text>
-    <text x="1108" y="236" font-size="12.5" fill="#475569">WebServer → HTTP :80, PA1</text>
+    <rect x="976" y="162" width="430" height="104" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <text x="992" y="190" font-size="15" font-weight="700" fill="#1d4ed8">pr2 · esp-at</text>
+    <text x="992" y="214" font-size="12.5" fill="#475569">стек 4096 Б</text>
+    <text x="992" y="236" font-size="12.5" fill="#475569">WebServer → HTTP :80, PA1</text>
 
     <line x1="750" y1="288" x2="750" y2="326" stroke="#334155" stroke-width="3" marker-end="url(#arrowDown)"/>
     <text x="768" y="312" font-size="13.5" fill="#475569">
