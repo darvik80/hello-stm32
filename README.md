@@ -135,6 +135,14 @@ Idle-процесс переводит ядро в `__WFI()` через `OS::idl
 IDLE отмечает конец пачки. В режиме `Interrupt` каждый байт попадает в `RxRing` (1 КБ).
 Передача по USART3 опрашиваемая (polled), TX DMA не используется.
 
+### Веб-страницы
+
+HTML-страницы (`/` и 404) хранятся исходниками в `src-rtos/web/assets/html/*.html`.
+Файлы `src-rtos/web/assets/*_page.cpp` генерирует `tools/gen_web_assets.py`: это
+gzip-массив байтов, который отдаётся с `Content-Encoding: gzip`, поэтому на
+устройстве ничего не распаковывается. После правки HTML запустите
+`python tools/gen_web_assets.py` и закоммитьте оба файла.
+
 ### Путь HTTP-запроса
 
 ```mermaid
@@ -166,7 +174,7 @@ sequenceDiagram
 
 | Путь | Ответ |
 | --- | --- |
-| `GET /` | статус-страница (шаблон во FLASH, данные подтягивает JS) |
+| `GET /` | статус-страница (HTML во FLASH в gzip, данные подтягивает JS) |
 | `GET /api/status` | JSON: `{"ssid":"…","ip":"…","uart":921600,"led":0}` |
 | `GET /api/led/on`, `/off`, `/toggle` | меняет D2 и возвращает новое состояние |
 | `GET /led/on`, `/off`, `/toggle` | то же, но отдаёт страницу |
@@ -309,7 +317,7 @@ hello-stm32f4/
 ├── cmake/arm-none-eabi.cmake   # toolchain-файл
 ├── ld/STM32F407VE.ld           # 512 КБ FLASH, 128 КБ RAM, 64 КБ CCM
 ├── cmsis/                      # CMSIS Core + stm32f4xx.h
-├── docs/                       # SVG-схемы, используемые в README
+├── docs/                       # SVG-схемы (PNG — экспорт тех же схем)
 ├── third_party/
 │   ├── scmrtos/                # scmRTOS 5.2.0 + порт Cortex-M4F GCC
 │   ├── etl/                    # Embedded Template Library (header-only)
@@ -320,23 +328,23 @@ hello-stm32f4/
 │   ├── driver/                 # pin.h, uart.* — GPIO и регистры USART
 │   ├── esp-at/                 # ESP-AT: драйвер, адаптеры, кодек, UART
 │   │   ├── esp_at_driver.*     # владелец USART3, очереди, последовательность AT
-│   │   ├── esp_at_stream.*     # EspAtHttpTransport, EspAtMqttStream
+│   │   ├── esp_at_stream.*     # EspAtHttpTransport, EspAtMqttStream, EspAtUdpStream
 │   │   ├── esp_at.*            # кодек строк AT и классификация ответов
 │   │   ├── esp_at_ipd.*        # разбор +IPD
-│   │   ├── esp_uart.*          # USART3, стратегия приёма
-│   │   └── esp_at_bridge.*     # альтернативный адаптер ESP-AT; main.cpp его не использует (см. «Ограничения»)
+│   │   └── esp_uart.*          # USART3, стратегия приёма
 │   ├── mqtt/                   # MQTT 5.0: кодек, фрейм-ридер, клиент, типы
 │   ├── coap/                   # CoAP RFC 7252 + Observe RFC 7641: кодек, клиент, типы
 │   ├── tls/                    # DTLS 1.2 PSK (DtlsPskStream, mbedtls_config.h, RNG/пул порт)
 │   ├── iot/                    # Cogitor IoT: IotMqttClient, IotCoapClient, JSON, RPC, NTP, метрики, логи
 │   ├── service/                # LedService, BlinkService
 │   ├── utils/                  # rx_ring.h, dma_rx_ring.h
-│   ├── web/                    # web_server.*, web_router.*, assets/
+│   ├── web/                    # web_server.*, web_router.*, assets/ (страницы в gzip, см. «Веб-страницы»)
 │   ├── log.*                   # логгер с уровнями и sink
 │   ├── web_transport.h, byte_stream.h, led.h, service.h   # интерфейсы слоёв
 │   ├── etl_profile.h           # профиль ETL для прошивки
 │   └── scmRTOS_*.h             # конфигурация ОС под проект
 ├── src-bare/                   # отдельный bare-metal пример hello_stm32f4
+├── tools/                      # provision_secrets.ps1 (кредики), gen_web_assets.py (gzip страниц)
 ├── tests/                      # хост-тесты (отдельный CMake-проект)
 │   └── os_shim/scmRTOS.h       # заглушка ядра для сборки на хосте
 ```
@@ -347,27 +355,33 @@ hello-stm32f4/
 
 ## Конфигурация сборки
 
-Все секреты передаются вне git: через `environment` в `CMakeUserPresets.json`,
-через `.env` (читает CLion) или через `-D`. Переменные CMake читают и кэш, и
-окружение; пустые значения оставляют заглушки в коде.
+Wi-Fi и IoT-креды в образ не входят. Прошивка содержит только код и константы;
+сами значения записываются в блок секретов в Flash (сектор 7, `0x08060000`,
+первые 4 КБ) отдельной целью `provision_secrets`. Опубликованный `.bin` поэтому
+не содержит реальных кредов.
+
+Значения задаются через `environment` в `CMakeUserPresets.json` (файл в
+`.gitignore`), через `.env` (читает CLion) или через `-D`. При конфигурации они
+попадают в локальный файл `build/<каталог>/provision_secrets.env`, который
+читает скрипт провизионинга. В командную строку сборки значения не попадают.
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `WIFI_SSID`, `WIFI_PASS` | `YOUR_WIFI_SSID`, `YOUR_WIFI_PASSWORD` | точка доступа 2.4 ГГц |
-| `IOT_HOST` | пусто | адрес брокера; пусто — IoT-процесс не подключается |
+| `WIFI_SSID`, `WIFI_PASS` | пусто | точка доступа 2.4 ГГц; записываются в Flash через `provision_secrets` |
+| `IOT_HOST` | пусто | адрес брокера; пусто — IoT-процесс не подключается (записывается в Flash) |
 | `IOT_TRANSPORT` | `MQTT` | транспорт: `MQTT` (`1`) или `COAP` (`2`) |
 | `IOT_PORT` | 1883 | порт MQTT |
 | `IOT_COAP_DTLS` | 1 | для `COAP`: `1` — DTLS 1.2 PSK (`coaps`), `0` — plain UDP (`coap`) |
 | `IOT_COAP_PORT` | 5684 / 5683 | порт CoAP (по умолчанию `5684` при DTLS, `5683` без DTLS) |
-| `IOT_PRODUCT`, `IOT_DEVICE` | пусто | идентификаторы продукта и устройства |
-| `IOT_TOKEN` | пусто | access token устройства |
+| `IOT_PRODUCT`, `IOT_DEVICE` | пусто | идентификаторы продукта и устройства (записываются в Flash) |
+| `IOT_TOKEN` | пусто | access token устройства (записывается в Flash) |
 | `IOT_TLS` | 0 | `1` — TLS (ключи и CA в проект не входят) |
 | `IOT_TOPIC_SHORT` | 1 | `1` — короткий стиль топиков `v1/me/*`, `0` — полный |
 | `IOT_LOG_UPLOAD` | 0 | `1` — отправка логов в платформу |
 | `ARM_GNU_TOOLCHAIN_PATH` | — | каталог тулчейна с `bin/` |
-| `OPENOCD_PATH` | — | `openocd` или каталог с `bin/`; без него `flash_*`-цели не создаются |
+| `OPENOCD_PATH` | — | `openocd` или каталог с `bin/`; без него `flash_*` и `provision_secrets` не создаются |
 
-Пример `CMakeUserPresets.json` (файл в `.gitignore`):
+Пример `CMakeUserPresets.json`:
 
 ```json
 {
@@ -395,8 +409,27 @@ hello-stm32f4/
 }
 ```
 
-Значения `IOT_*` и `WIFI_*` попадают в прошивку как строковые литералы и видны в
-бинарнике. Поэтому образ нельзя публиковать вместе с реальными кредами.
+### Прошивка и провизионинг кредов
+
+Порядок: сначала образ, затем креды. Значения попадают в блок при конфигурации,
+поэтому после смены `WIFI_*` или `IOT_*` сначала перенастройте пресет
+(`cmake --preset "stm32-debug local"`), потом запускайте провизионинг:
+
+```
+cmake --build build/debug --target flash_hello_rtos
+cmake --build build/debug --target provision_secrets
+```
+
+`provision_secrets` запускает `tools/provision_secrets.ps1`: собирает блок
+(402 байта, CRC-32), прошивает его через OpenOCD с проверкой и перезагружает
+MCU. Скрипт не печатает значения. Сектор 7 стирается целиком, поэтому журнал
+FlashConfig тоже очищается. Лимиты длин: SSID 32 байта, пароль Wi-Fi 64, хост,
+product и device по 64, token 96; только печатные ASCII-символы. Если обязательное
+значение пустое, Flash не трогается.
+
+Файл `build/<каталог>/provision_secrets.env` содержит значения в открытом виде.
+Удалите его после провизионинга; при следующей конфигурации он создаётся заново.
+Скрипт сам удаляет промежуточный `build/<каталог>/secrets.bin` после успешной прошивки.
 
 ## Сборка
 
@@ -560,9 +593,9 @@ kUart.begin(115'200u, Uart::RxMode::Interrupt);
 
 | Вариант сборки | Флаги CMake / `#define` | FLASH | % FLASH (384 КБ) | RAM (`.data` + `.bss`) | % RAM (128 КБ) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **CoAP plain UDP** (`:5683`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=0` | 98 372 Б | 25.0 % | 23 768 Б | 18.1 % |
-| **MQTT 5.0** (`:1883`) | `IOT_TRANSPORT=MQTT` | 105 340 Б | 26.8 % | 24 024 Б | 18.3 % |
-| **CoAP + DTLS 1.2 PSK** (`:5684`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=1` | 137 112 Б | 34.9 % | 46 264 Б | 35.3 % |
+| **CoAP plain UDP** (`:5683`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=0` | 93 572 Б | 23.8 % | 24 232 Б | 18.5 % |
+| **MQTT 5.0** (`:1883`) | `IOT_TRANSPORT=MQTT` | 100 532 Б | 25.6 % | 24 488 Б | 18.7 % |
+| **CoAP + DTLS 1.2 PSK** (`:5684`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=1` | 132 328 Б | 33.7 % | 46 768 Б | 35.7 % |
 
 ## Под другую плату или чип
 
@@ -583,14 +616,6 @@ kUart.begin(115'200u, Uart::RxMode::Interrupt);
 * `storageUsedBytes` показывает размер образа прошивки, а не файловой системы.
 * Desired-атрибуты платформы логируются, но на устройстве не применяются.
 * Загрузка CPU не учитывает время обработчиков прерываний.
-* `minFreeHeap` — нижняя оценка: сумма high-water стеков процессов берётся по отдельности,
-  поэтому реальный одновременный минимум может быть чуть выше.
-* Производные ключи Product `freeDram`, `minFreeDram`, `largestFreeDramBlock`,
-  `largestFreeBlock`, `freePsram`, `minFreePsram`, `wifiRssi` прошивкой не публикуются.
-* Хост-тесты не покрывают `EspAtDriver`, `EspUart` и процессы scmRTOS: эти части проверяются
-  только на плате.
-* Модуль `esp_at_bridge.*` всё ещё входит в список исходников `hello_rtos`, но `main.cpp`
-  его не использует; `EspAtHttpTransport` работает поверх драйвера.
 
 ## Вендоринг и лицензии
 

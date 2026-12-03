@@ -33,7 +33,7 @@ bool WebServer::serve_once(const char* ip)
     if (r.action != WebRouter::Action::None)
         led_.set(WebRouter::apply(r.action, led_.on()));
 
-    const bool served = transport_.respond(id, r.status, r.ctype, r.body, r.len);
+    const bool served = transport_.respond(id, r.status, r.ctype, r.content_encoding, r.body, r.len);
     if (served) {
         LOG_INFO("http", "GET %s -> served (fwd-host=%s, real-ip=%s)", path,
                  or_dash(info_.forwarded_host), or_dash(info_.real_ip));

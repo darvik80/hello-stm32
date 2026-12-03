@@ -14,6 +14,7 @@ constexpr const char kOk[]      = "200 OK";
 constexpr const char kError[]   = "500 Internal Server Error";
 constexpr const char kNotFound[] = "404 Not Found";
 constexpr const char kHtmlType[] = "text/html; charset=utf-8";
+constexpr const char kGzip[] = "gzip";
 constexpr const char kJsonType[] = "application/json";
 constexpr const char kTextType[] = "text/plain; charset=utf-8";
 constexpr const char kTooSmall[] = "status buffer too small";
@@ -94,8 +95,8 @@ void write_status(Sink& s, const char* ssid, const char* ip, uint32_t uart_baud,
 
 WebRouter::Response page(WebRouter::Action action)
 {
-    return { action, kOk, kHtmlType, index_page::data,
-             static_cast<uint32_t>(index_page::size) };
+    return { action, kOk, kHtmlType, reinterpret_cast<const char*>(index_page::data),
+             static_cast<uint32_t>(index_page::size), kGzip };
 }
 
 WebRouter::Response json(WebRouter::Action action, bool led, const char* ssid, const char* ip,
@@ -159,8 +160,9 @@ WebRouter::Response WebRouter::dispatch(const char* path, bool led_now, const ch
     else if (std::strcmp(path, "/favicon.ico") == 0 || std::strcmp(path, "/favicon.png") == 0)
         target = Target::Icon;
     else
-        return { Action::None, kNotFound, kHtmlType, not_found_page::data,
-                 static_cast<uint32_t>(not_found_page::size) };
+        return { Action::None, kNotFound, kHtmlType,
+                 reinterpret_cast<const char*>(not_found_page::data),
+                 static_cast<uint32_t>(not_found_page::size), kGzip };
 
     if (target == Target::Json)
         return json(action, apply(action, led_now), ssid, ip, uart_baud,

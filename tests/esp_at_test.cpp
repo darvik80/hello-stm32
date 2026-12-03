@@ -329,4 +329,21 @@ TEST_CASE("http_head frames a keep-alive-closing response header")
     CHECK(EspAt::http_head("200 OK", "text/html", 1, small, sizeof small) == 0);
 }
 
+TEST_CASE("http_head adds Content-Encoding only when one is given")
+{
+    char head[192];
+    const char* want =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Encoding: gzip\r\n"
+        "Content-Length: 2683\r\n"
+        "Connection: close\r\n"
+        "Cache-Control: no-store\r\n\r\n";
+    CHECK(EspAt::http_head("200 OK", "text/html; charset=utf-8", 2683, head, sizeof head, "gzip")
+          == std::strlen(want));
+    CHECK(std::strcmp(head, want) == 0);
+    REQUIRE(EspAt::http_head("200 OK", "text/html; charset=utf-8", 2683, head, sizeof head));
+    CHECK(std::strstr(head, "Content-Encoding") == nullptr);
+}
+
 } // TEST_SUITE

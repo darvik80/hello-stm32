@@ -7,11 +7,10 @@
 extern "C" {
 #endif
 
-/* Clocks, the indicator lines (PD12, PD15 plus D2 on PA1) and USART2
+/* Clocks, the indicator line (PD12, plus D2 on PA1) and USART2
  * (115200 8N1) for the RTOS target. */
 void board_init(void);
 
-void uart_putc(char c);
 void uart_write(const char *data, size_t len);
 
 /* No delay_ms()/led_toggle(): SysTick belongs to scmRTOS, and the indicator

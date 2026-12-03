@@ -61,15 +61,6 @@ void Log::write(LogLevel level, const char* module, const char* fmt, ...)
     }
 }
 
-void Log::printf(const char* fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(g_last, sizeof g_last, fmt, args);
-    va_end(args);
-    ++g_count;
-}
-
 namespace log_stub {
 
 const char* last() { return g_last; }

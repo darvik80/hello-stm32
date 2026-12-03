@@ -11,10 +11,10 @@
 
 namespace not_found_page {
 
-/// @brief The HTML document, NUL-terminated.
-extern const char data[];
+/// @brief gzip-compressed HTML document (send with Content-Encoding: gzip).
+extern const unsigned char data[];
 
-/// @brief Length of data[] in bytes, excluding the NUL.
+/// @brief Length of data[] in bytes.
 extern const unsigned int size;
 
 } // namespace not_found_page

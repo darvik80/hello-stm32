@@ -176,12 +176,15 @@ uint16_t EspAt::cip_send_cmd(int conn_id, uint16_t len, char* dst, uint16_t dst_
 }
 
 uint16_t EspAt::http_head(const char* status, const char* ctype, uint32_t body_len,
-                          char* dst, uint16_t dst_cap)
+                          char* dst, uint16_t dst_cap, const char* content_encoding)
 {
+    char encoding[32] = "";
+    if (content_encoding)
+        std::snprintf(encoding, sizeof encoding, "Content-Encoding: %s\r\n", content_encoding);
     const int n = std::snprintf(dst, dst_cap,
-        "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %u\r\n"
+        "HTTP/1.1 %s\r\nContent-Type: %s\r\n%sContent-Length: %u\r\n"
         "Connection: close\r\nCache-Control: no-store\r\n\r\n",
-        status, ctype, static_cast<unsigned>(body_len));
+        status, ctype, encoding, static_cast<unsigned>(body_len));
     if (n < 0 || n >= (int)dst_cap)
         return 0;
     return static_cast<uint16_t>(n);

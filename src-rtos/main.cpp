@@ -38,6 +38,7 @@
 #else
 #include "mqtt/mqtt_client.h"
 #endif
+#include "board/device_secrets.h"
 #include "iot/iot_device_info.h"
 #include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
@@ -297,14 +298,10 @@ void on_attr_response(etl::string_view req_id, etl::string_view payload)
     handle_desired_json(payload);
 }
 
-#ifndef WIFI_SSID_STRING
-#define WIFI_SSID_STRING "YOUR_WIFI_SSID"
-#endif
-#ifndef WIFI_PASS_STRING
-#define WIFI_PASS_STRING "YOUR_WIFI_PASSWORD"
-#endif
-constexpr const char* kWifiSsid   = WIFI_SSID_STRING;
-constexpr const char* kWifiPass   = WIFI_PASS_STRING;
+// Wi-Fi and IoT credentials come from the provisioned Flash block (not the image).
+const DeviceSecrets::Values kSecrets = DeviceSecrets::get();
+const char* const           kWifiSsid = kSecrets.wifi_ssid;
+const char* const           kWifiPass = kSecrets.wifi_pass;
 constexpr int         kServerPort = 80;
 
 constexpr cogitor::iot::DeviceInfoData kDeviceInfo{};
@@ -320,7 +317,7 @@ WebServer                  g_web_server(g_web_transport, g_led_web);
 EspAtUdpStream             g_coap_stream(g_esp_driver);
 #if IOT_COAP_DTLS_VALUE
 // CoAPS: DTLS 1.2 PSK over the same UDP datagram link (identity/key per the platform rules).
-constexpr cogitor::iot::IotConfig kIotCfg = cogitor::iot::make_iot_config();
+const cogitor::iot::IotConfig kIotCfg = cogitor::iot::make_iot_config();
 cogitor::tls::DtlsPskStream g_coap_dtls(g_coap_stream,
                                         kIotCfg.product_id, kIotCfg.device_id, kIotCfg.access_token,
                                         rtos_now_ms);
@@ -472,6 +469,7 @@ namespace OS {
 
         if (cogitor::iot::make_iot_config().host.empty())
         {
+            LOG_WARN("iot", "not provisioned: run provision_secrets, IoT disabled");
             for (;;) sleep(1000);   // IoT not configured: nothing to do
         }
 

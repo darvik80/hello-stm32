@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "board/device_secrets.h"
 #include "iot/iot_client.h"
 
 namespace cogitor::iot {
@@ -10,8 +11,9 @@ namespace cogitor::iot {
 //------------------------------------------------------------------------------
 // Build-time Cogitor IoT Platform configuration.
 //
-// Real credentials are injected out-of-band via CMakeUserPresets.json / .env / -D
-// (see CMakeLists.txt) and never committed to the repository.
+// Credentials (IoT host, product, device, token) are not compile-time values: they
+// come from the provisioned Flash block (board/device_secrets.h). Only protocol
+// settings are defined here; the firmware image contains no secrets.
 //
 // Transport selection: define IOT_TRANSPORT to IOT_TRANSPORT_MQTT (default)
 // or IOT_TRANSPORT_COAP (CoAP RFC 7252 + Observe RFC 7641, over DTLS 1.2 PSK
@@ -25,9 +27,6 @@ namespace cogitor::iot {
 #define IOT_TRANSPORT IOT_TRANSPORT_MQTT
 #endif
 
-#ifndef IOT_HOST_STRING
-#define IOT_HOST_STRING ""
-#endif
 #ifndef IOT_PORT_VALUE
 #define IOT_PORT_VALUE 1883
 #endif
@@ -37,15 +36,6 @@ namespace cogitor::iot {
 #endif
 #ifndef IOT_COAP_PORT_VALUE
 #define IOT_COAP_PORT_VALUE (IOT_COAP_DTLS_VALUE ? 5684 : 5683)
-#endif
-#ifndef IOT_PRODUCT_STRING
-#define IOT_PRODUCT_STRING ""
-#endif
-#ifndef IOT_DEVICE_STRING
-#define IOT_DEVICE_STRING ""
-#endif
-#ifndef IOT_TOKEN_STRING
-#define IOT_TOKEN_STRING ""
 #endif
 #ifndef IOT_TLS_VALUE
 #define IOT_TLS_VALUE 0
@@ -60,18 +50,22 @@ namespace cogitor::iot {
 constexpr bool kIotUseTls    = (IOT_TLS_VALUE != 0);
 constexpr bool kIotLogUpload = (IOT_LOG_UPLOAD_VALUE != 0);
 
-constexpr IotConfig make_iot_config() noexcept
+// Connection settings for the IoT client. Host, product, device and token come
+// from the provisioned Flash block; an unprovisioned device gets empty strings
+// and the IoT process stays idle.
+inline IotConfig make_iot_config() noexcept
 {
+    const DeviceSecrets::Values s = DeviceSecrets::get();
     return IotConfig{
-        etl::string_view(IOT_HOST_STRING),
+        etl::string_view(s.iot_host),
 #if IOT_TRANSPORT == IOT_TRANSPORT_COAP
         static_cast<uint16_t>(IOT_COAP_PORT_VALUE),
 #else
         static_cast<uint16_t>(IOT_PORT_VALUE),
 #endif
-        etl::string_view(IOT_PRODUCT_STRING),
-        etl::string_view(IOT_DEVICE_STRING),
-        etl::string_view(IOT_TOKEN_STRING),
+        etl::string_view(s.iot_product),
+        etl::string_view(s.iot_device),
+        etl::string_view(s.iot_token),
         (IOT_TOPIC_SHORT_VALUE != 0) ? TopicStyle::Short : TopicStyle::Full,
         60
     };

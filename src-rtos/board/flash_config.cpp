@@ -1,5 +1,6 @@
 #include "board/flash_config.h"
 
+#include "board/device_secrets.h"
 #include "stm32f4xx.h"
 
 namespace {
@@ -7,6 +8,8 @@ namespace {
 constexpr uintptr_t kSectorAddr  = 0x08060000u;   // STM32F407 Sector 7
 constexpr uint32_t  kSectorSize  = 128u * 1024u;
 constexpr uint32_t  kSectorNum   = 7u;
+// The first 4 KiB of the sector hold DeviceSecrets; log records follow it.
+constexpr uintptr_t kSlotBase    = kSectorAddr + DeviceSecrets::kAreaBytes;
 
 constexpr uint32_t  kMagic       = 0x43464731u;   // "CFG1"
 constexpr uint8_t   kVersion     = 1u;
@@ -26,7 +29,11 @@ struct alignas(4) FlashRecord {
 };
 static_assert(sizeof(FlashRecord) == 16u, "FlashRecord must be 4 x 32-bit words");
 
-constexpr uint32_t kSlotCount = kSectorSize / sizeof(FlashRecord);
+constexpr uint32_t kSlotCount = (kSectorSize - DeviceSecrets::kAreaBytes) / sizeof(FlashRecord);
+
+// Only the DeviceSecrets blob is preserved; the rest of its 4 KiB area is unused.
+constexpr uint32_t kSecretsWords = (sizeof(DeviceSecrets::Blob) + 3u) / 4u;
+uint32_t g_secrets_backup[kSecretsWords];
 
 uint32_t record_crc(const FlashRecord& r) noexcept
 {
@@ -56,7 +63,7 @@ bool is_valid(const FlashRecord& r) noexcept
 
 const FlashRecord* slot_ptr(uint32_t idx) noexcept
 {
-    return reinterpret_cast<const FlashRecord*>(kSectorAddr + idx * sizeof(FlashRecord));
+    return reinterpret_cast<const FlashRecord*>(kSlotBase + idx * sizeof(FlashRecord));
 }
 
 void flash_wait() noexcept
@@ -97,11 +104,48 @@ bool flash_erase_sector7() noexcept
     return (sr & (FLASH_SR_WRPERR | FLASH_SR_PGAERR | FLASH_SR_PGPERR | FLASH_SR_PGSERR)) == 0u;
 }
 
+bool flash_program_word(uintptr_t addr, uint32_t value) noexcept
+{
+    flash_wait();
+    flash_clear_errors();
+    FLASH->CR = FLASH_CR_PSIZE_1 | FLASH_CR_PG;
+    *reinterpret_cast<volatile uint32_t*>(addr) = value;
+    __DSB();
+    flash_wait();
+    const uint32_t sr = FLASH->SR;
+    FLASH->CR = 0u;
+    return (sr & (FLASH_SR_WRPERR | FLASH_SR_PGAERR | FLASH_SR_PGPERR | FLASH_SR_PGSERR)) == 0u;
+}
+
+// Erases Sector 7 for a new log record, but keeps the DeviceSecrets block:
+// it is copied to RAM first and programmed back word by word afterwards.
+bool erase_sector7_keep_secrets() noexcept
+{
+    const uint32_t* secrets = reinterpret_cast<const uint32_t*>(DeviceSecrets::kAddress);
+    bool has_secrets = false;
+    for (uint32_t i = 0; i < kSecretsWords; ++i) {
+        g_secrets_backup[i] = secrets[i];
+        if (secrets[i] != kErasedWord) has_secrets = true;
+    }
+
+    if (!flash_erase_sector7()) return false;
+    if (!has_secrets) return true;
+
+    for (uint32_t i = 0; i < kSecretsWords; ++i) {
+        if (g_secrets_backup[i] == kErasedWord) continue;
+        if (!flash_program_word(DeviceSecrets::kAddress + i * sizeof(uint32_t),
+                                g_secrets_backup[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool flash_program_record(uint32_t idx, const FlashRecord& rec) noexcept
 {
     const uint32_t* src = reinterpret_cast<const uint32_t*>(&rec);
     volatile uint32_t* dst =
-        reinterpret_cast<volatile uint32_t*>(kSectorAddr + idx * sizeof(FlashRecord));
+        reinterpret_cast<volatile uint32_t*>(kSlotBase + idx * sizeof(FlashRecord));
 
     flash_wait();
     flash_clear_errors();
@@ -179,7 +223,7 @@ bool save(const DeviceConfig& cfg) noexcept
 
     bool ok = flash_unlock();
     if (ok && free_slot >= kSlotCount) {
-        ok        = flash_erase_sector7();
+        ok        = erase_sector7_keep_secrets();
         free_slot = 0u;
     }
     if (ok) {

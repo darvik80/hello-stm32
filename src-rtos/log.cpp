@@ -109,11 +109,3 @@ void Log::write(LogLevel level, const char* module, const char* fmt, ...)
     emit(level, module, fmt, args);
     va_end(args);
 }
-
-void Log::printf(const char* fmt, ...)
-{
-    va_list args;
-    va_start(args, fmt);
-    emit(LogLevel::Info, "app", fmt, args);
-    va_end(args);
-}

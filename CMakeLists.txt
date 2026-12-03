@@ -102,17 +102,16 @@ target_include_directories(hello_stm32f4 PRIVATE
 configure_fw_target(hello_stm32f4)
 
 #------------------------------------------------------------------------------
-# Target 2: scmRTOS demo (three cooperating processes)
+# Target 2: scmRTOS firmware (five cooperating processes)
 #
-#   pr0 tick-500ms - OS::sleep(500), signals the blink process
+#   pr0 tick-500ms - OS::sleep(500), signals the heartbeat process
 #   pr1 heartbeat  - BlinkService on PD12, driven by the tick event
-#   pr2 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
-#                    src-rtos/esp-at/esp_at_bridge.*, which adapts ESP-AT onto
-#                    esp-at/esp_uart.* (USART3 PC10/PC11) driven by the
-#                    driver/uart.* register facade and the driver/pin.h GPIO
-#                    line type; esp-at/esp_at.* is the hardware-free codec, web_router.* the
-#                    hardware-free routing, service/ the LEDs, board/ the BSP
-#                    (startup, clocks, console retarget), log.* the console
+#   pr2 esp-driver - EspAtDriver, the only owner of USART3 (esp-at/esp_at_driver.*)
+#   pr3 http       - WebServer (src-rtos/web) over EspAtHttpTransport
+#   pr4 iot        - IoT client (MQTT or CoAP/DTLS) over the same driver
+#   Layers: driver/uart.* + driver/pin.h (registers), esp-at/esp_uart.* (USART3),
+#   esp-at/esp_at.* (hardware-free AT codec), web/web_router.* (hardware-free routing),
+#   service/ (LEDs), board/ (BSP: startup, clocks, console retarget), log.* (console)
 #
 # Kernel + Cortex-M4F GCC port are vendored under third_party/scmrtos.
 # This target's BSP and driver code live under src-rtos/, not in src-bare/:
@@ -124,6 +123,7 @@ add_executable(hello_rtos
   src-rtos/board/startup.c
   src-rtos/board/board.cpp
   src-rtos/board/flash_config.cpp
+  src-rtos/board/device_secrets.cpp
   src-rtos/board/retarget.c
   src-rtos/main.cpp
   src-rtos/driver/uart.cpp
@@ -218,18 +218,17 @@ target_include_directories(hello_rtos PRIVATE
 target_link_options(hello_rtos PRIVATE -Wl,--no-warn-rwx-segments)
 
 #------------------------------------------------------------------------------
-# WiFi credentials for the ESP32-C3 gateway (hello_rtos only).
-#
-# These must never be committed. Supply them out-of-band, exactly like the
-# toolchain paths, and they are baked in as compile-time string literals:
-#   * CMakeUserPresets.json -> "environment": { "WIFI_SSID": ..., "WIFI_PASS": ... }
-#   * .env read by CLion     -> WIFI_SSID / WIFI_PASS
-#   * configure line         -> -DWIFI_SSID=... -DWIFI_PASS=...
-# The committed CMakePresets.json forwards $env{WIFI_SSID}/$env{WIFI_PASS} into
-# the cache. When a value is empty the source keeps its placeholder fallback.
 #------------------------------------------------------------------------------
-set(WIFI_SSID "" CACHE STRING "ESP32-C3 access point SSID (empty = placeholder)")
-set(WIFI_PASS "" CACHE STRING "ESP32-C3 access point password (empty = placeholder)")
+# Wi-Fi and Cogitor IoT credentials (hello_rtos only).
+#
+# They are NOT compiled into the firmware. The image carries none; the values
+# are written to the device's Flash credentials block by the provision_secrets
+# target (tools/provision_secrets.ps1), after the image is flashed.
+# Supply them like the toolchain paths, via CMakeUserPresets.json environment,
+# .env (CLion) or -D. The cache keeps them only in the local build directory.
+#------------------------------------------------------------------------------
+set(WIFI_SSID "" CACHE STRING "Wi-Fi access point SSID (provision_secrets)")
+set(WIFI_PASS "" CACHE STRING "Wi-Fi access point password (provision_secrets)")
 if(WIFI_SSID STREQUAL "" AND NOT "$ENV{WIFI_SSID}" STREQUAL "")
   set(WIFI_SSID "$ENV{WIFI_SSID}")
 endif()
@@ -237,29 +236,10 @@ if(WIFI_PASS STREQUAL "" AND NOT "$ENV{WIFI_PASS}" STREQUAL "")
   set(WIFI_PASS "$ENV{WIFI_PASS}")
 endif()
 
-if(NOT WIFI_SSID STREQUAL "")
-  string(REPLACE "\\" "\\\\" _ssid "${WIFI_SSID}")
-  string(REPLACE "\"" "\\\"" _ssid "${_ssid}")
-  target_compile_definitions(hello_rtos PRIVATE WIFI_SSID_STRING="${_ssid}")
-endif()
-if(NOT WIFI_PASS STREQUAL "")
-  string(REPLACE "\\" "\\\\" _pass "${WIFI_PASS}")
-  string(REPLACE "\"" "\\\"" _pass "${_pass}")
-  target_compile_definitions(hello_rtos PRIVATE WIFI_PASS_STRING="${_pass}")
-endif()
-
-#------------------------------------------------------------------------------
-# Cogitor IoT Platform credentials (hello_rtos only, out-of-band like WiFi).
-#------------------------------------------------------------------------------
 foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
-  set(${_var} "" CACHE STRING "Cogitor IoT ${_var} (empty = disabled)")
+  set(${_var} "" CACHE STRING "Cogitor IoT ${_var} (provision_secrets)")
   if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
     set(${_var} "$ENV{${_var}}")
-  endif()
-  if(NOT ${_var} STREQUAL "")
-    string(REPLACE "\\" "\\\\" _val "${${_var}}")
-    string(REPLACE "\"" "\\\"" _val "${_val}")
-    target_compile_definitions(hello_rtos PRIVATE ${_var}_STRING="${_val}")
   endif()
 endforeach()
 
@@ -342,4 +322,34 @@ else()
   message(STATUS
     "OpenOCD not found - flash_* targets disabled. "
     "Set -DOPENOCD_PATH=<dir containing bin/openocd> or put openocd on PATH.")
+endif()
+
+#------------------------------------------------------------------------------
+# provision_secrets: writes the Wi-Fi/IoT credentials block to device Flash
+# (Sector 7, 0x08060000) with OpenOCD. Run after flash_hello_rtos.
+# Values are written at configure time to build/.../provision_secrets.env and
+# read by the script, so they never appear on a command line (ninja echoes
+# failing command lines). Only defined when OpenOCD is available.
+#------------------------------------------------------------------------------
+if(OPENOCD_EXECUTABLE)
+  set(_prov_values "${CMAKE_BINARY_DIR}/provision_secrets.env")
+  file(WRITE "${_prov_values}"
+    "PROV_WIFI_SSID=${WIFI_SSID}\n"
+    "PROV_WIFI_PASS=${WIFI_PASS}\n"
+    "PROV_IOT_HOST=${IOT_HOST}\n"
+    "PROV_IOT_PRODUCT=${IOT_PRODUCT}\n"
+    "PROV_IOT_DEVICE=${IOT_DEVICE}\n"
+    "PROV_IOT_TOKEN=${IOT_TOKEN}\n")
+
+  add_custom_target(provision_secrets
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/provision_secrets.ps1"
+            -ValuesFile "${_prov_values}"
+            -OpenOcd "${OPENOCD_EXECUTABLE}"
+            -BoardArgs "${OPENOCD_BOARD_ARGS}"
+            -OutBin "${CMAKE_BINARY_DIR}/secrets.bin"
+    USES_TERMINAL
+    COMMENT "Writing Wi-Fi/IoT credentials to device Flash (sector 7)"
+    VERBATIM
+  )
 endif()

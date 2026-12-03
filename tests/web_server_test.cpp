@@ -30,6 +30,7 @@ public:
         int         id;
         const char* status;
         const char* ctype;
+        const char* content_encoding;
         uint32_t    len;
         char        snippet[64];   ///< Head of the body, for generated payloads.
     };
@@ -72,13 +73,14 @@ public:
     }
 
     bool respond(int conn_id, const char* status, const char* ctype,
-                 const char* body, uint32_t len) override
+                 const char* content_encoding, const char* body, uint32_t len) override
     {
         REQUIRE(logged_ < kLogged);
         Reply& r        = replies_[logged_++];
         r.id            = conn_id;
         r.status        = status;
         r.ctype         = ctype;
+        r.content_encoding = content_encoding;
         r.len           = len;
         const uint32_t  n = (len < sizeof r.snippet) ? len : sizeof r.snippet - 1;
         std::memcpy(r.snippet, body, n);
@@ -146,7 +148,9 @@ TEST_CASE("GET / serves the static page on its own connection")
     CHECK(std::strcmp(r.status, "200 OK") == 0);
     CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
     CHECK(r.len == index_page::size);
-    CHECK(std::strncmp(r.snippet, "<!doctype html>", 15) == 0);
+    CHECK(static_cast<unsigned char>(r.snippet[0]) == 0x1fu);
+    CHECK(static_cast<unsigned char>(r.snippet[1]) == 0x8bu);
+    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
     CHECK(led.set_calls() == 0);              // a read-only route never touches the pin
 }
 
@@ -212,7 +216,9 @@ TEST_CASE("an unknown path is refused without disturbing the indicator")
     CHECK(led.on() == true);
     CHECK(std::strcmp(t.reply(0).status, "404 Not Found") == 0);
     CHECK(std::strcmp(t.reply(0).ctype, "text/html; charset=utf-8") == 0);
-    CHECK(std::strncmp(t.reply(0).snippet, "<!doctype html>", 15) == 0);
+    CHECK(static_cast<unsigned char>(t.reply(0).snippet[0]) == 0x1fu);
+    CHECK(static_cast<unsigned char>(t.reply(0).snippet[1]) == 0x8bu);
+    CHECK(std::strcmp(t.reply(0).content_encoding, "gzip") == 0);
     CHECK(t.reply(0).len == not_found_page::size);
 }
 

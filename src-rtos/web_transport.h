@@ -19,9 +19,8 @@ struct RequestInfo {
  *
  * Abstracts where requests come from and how responses leave, so WebServer stays
  * independent of the underlying link. A concrete adapter maps these calls onto a
- * specific protocol (today ESP-AT over USART3; a different link tomorrow) and is
- * the only place that knows its framing, flow control and command syntax - see
- * esp_at_bridge.*.
+ * specific protocol (ESP-AT over USART3: esp-at/esp_at_stream.h) and is the only
+ * place that knows its framing, flow control and command syntax.
  */
 class WebTransport {
 public:
@@ -62,12 +61,13 @@ public:
      * @param[in] conn_id  Connection identifier from receive().
      * @param[in] status   HTTP status line, e.g. "200 OK".
      * @param[in] ctype    Content-Type value, e.g. "text/html; charset=utf-8".
+     * @param[in] content_encoding  Content-Encoding value (e.g. "gzip"), or nullptr.
      * @param[in] body     Response body bytes.
      * @param[in] len      Body length.
      * @return true when the whole response was delivered.
      */
     virtual bool respond(int conn_id, const char* status, const char* ctype,
-                         const char* body, uint32_t len) = 0;
+                         const char* content_encoding, const char* body, uint32_t len) = 0;
 
     /**
      * @brief Line rate the link currently runs at, in bit/s.

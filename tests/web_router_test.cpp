@@ -21,6 +21,19 @@ using Action = WebRouter::Action;
 
 namespace {
 
+// Pages are stored gzip-compressed (RFC 1952). The host tests cannot inflate
+// them, so they check the header and the ISIZE trailer: the uncompressed size
+// must be that of an HTML page, not of a stray buffer.
+bool is_gzip_html(const char* body, uint32_t len)
+{
+    const auto* b = reinterpret_cast<const unsigned char*>(body);
+    if (len < 18u || b[0] != 0x1fu || b[1] != 0x8bu || b[2] != 0x08u) return false;
+    const uint32_t isize = static_cast<uint32_t>(b[len - 4]) |
+                           (static_cast<uint32_t>(b[len - 3]) << 8) |
+                           (static_cast<uint32_t>(b[len - 2]) << 16) |
+                           (static_cast<uint32_t>(b[len - 1]) << 24);
+    return isize >= 1024u && isize < 65536u;
+}
 constexpr const char kNet[] = "net";
 constexpr const char kIp[]  = "192.168.1.21";
 
@@ -56,12 +69,11 @@ TEST_CASE("the index route serves the static page")
     const WebRouter::Response r = route("/");
     CHECK(std::strcmp(r.status, "200 OK") == 0);
     CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
-    CHECK(r.body == index_page::data);
+    CHECK(r.body == reinterpret_cast<const char*>(index_page::data));
     CHECK(r.len == index_page::size);
     CHECK(r.action == Action::None);
-    CHECK(std::strncmp(r.body, "<!doctype html>", 15) == 0);
-    CHECK(std::strstr(r.body, "/api/status") != nullptr);
-    CHECK(std::strstr(r.body, "/cat") != nullptr);
+    CHECK(is_gzip_html(r.body, r.len));
+    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
 }
 
 TEST_CASE("status route renders the gateway state as JSON")
@@ -122,13 +134,13 @@ TEST_CASE("page led routes blink the indicator and re-serve the document")
 {
     const WebRouter::Response toggle = route("/led/toggle", false);
     CHECK(toggle.action == Action::LedToggle);
-    CHECK(toggle.body == index_page::data);
+    CHECK(toggle.body == reinterpret_cast<const char*>(index_page::data));
     CHECK(toggle.len == index_page::size);
     CHECK(std::strcmp(toggle.ctype, "text/html; charset=utf-8") == 0);
 
     CHECK(route("/led/on", false).action == Action::LedOn);
     CHECK(route("/led/off", true).action == Action::LedOff);
-    CHECK(route("/led/off", true).body == index_page::data);
+    CHECK(route("/led/off", true).body == reinterpret_cast<const char*>(index_page::data));
 }
 
 TEST_CASE("ip route answers plain text")
@@ -175,11 +187,10 @@ TEST_CASE("unknown paths serve the 404 page and never touch the indicator")
         const WebRouter::Response r = route(path, true);
         CHECK(std::strcmp(r.status, "404 Not Found") == 0);
         CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
-        CHECK(r.body == not_found_page::data);
+        CHECK(r.body == reinterpret_cast<const char*>(not_found_page::data));
         CHECK(r.len == not_found_page::size);
-        CHECK(std::strncmp(r.body, "<!doctype html>", 15) == 0);
-        CHECK(std::strstr(r.body, "/cat-broken") != nullptr);
-        CHECK(std::strstr(r.body, "404 Not Found") != nullptr);
+        CHECK(is_gzip_html(r.body, r.len));
+    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
         CHECK(r.action == Action::None);
         CHECK(WebRouter::apply(r.action, true) == true);
     }

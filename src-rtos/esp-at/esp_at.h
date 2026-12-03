@@ -129,10 +129,12 @@ public:
      * @param[in]  body_len   Body length announced in Content-Length.
      * @param[out] dst        Destination buffer.
      * @param[in]  dst_cap    Capacity of @p dst.
+     * @param[in]  content_encoding  Content-Encoding value, or nullptr to omit the header.
      * @return Header length, or 0 when they do not fit.
      */
     static uint16_t http_head(const char* status, const char* ctype, uint32_t body_len,
-                              char* dst, uint16_t dst_cap);
+                              char* dst, uint16_t dst_cap,
+                              const char* content_encoding = nullptr);
 
     /**
      * @brief Extract the target path from an HTTP request line.

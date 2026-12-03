@@ -8,9 +8,11 @@
 /**
  * @brief Persistent device settings stored in STM32F407 Flash Sector 7 (0x08060000, 128 KiB).
  *
- * Uses an append-only log of 16-byte records. Each save() appends to the first
- * erased slot (0xFFFFFFFF), so normal writes take tens of microseconds and do
- * not stall the MCU. Sector erase only happens once all 8192 slots are full.
+ * The first 4 KiB of the sector hold the DeviceSecrets block (Wi-Fi and IoT
+ * credentials, see board/device_secrets.h); the log starts after it. Each save()
+ * appends to the first erased slot (0xFFFFFFFF), so normal writes take tens of
+ * microseconds and do not stall the MCU. When the log is full the sector is erased
+ * and the secrets block is restored, so provisioned credentials survive.
  */
 struct DeviceConfig {
     bool     logs_enabled = false;

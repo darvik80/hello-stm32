@@ -141,10 +141,10 @@ bool EspAtHttpTransport::receive(int& conn_id, char* path, uint16_t path_cap, Re
 }
 
 bool EspAtHttpTransport::respond(int conn_id, const char* status, const char* ctype,
-                                 const char* body, uint32_t len)
+                                 const char* content_encoding, const char* body, uint32_t len)
 {
-    char hdr[160];
-    const uint16_t hlen = EspAt::http_head(status, ctype, len, hdr, sizeof hdr);
+    char hdr[192];
+    const uint16_t hlen = EspAt::http_head(status, ctype, len, hdr, sizeof hdr, content_encoding);
     if (hlen == 0) return false;
 
     const uint16_t first = (len > kHttpChunk) ? kHttpChunk : static_cast<uint16_t>(len);

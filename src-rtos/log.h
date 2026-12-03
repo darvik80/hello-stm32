@@ -55,12 +55,6 @@ public:
      */
     static void write(LogLevel level, const char* module, const char* fmt, ...)
         __attribute__((format(printf, 3, 4)));
-
-    /**
-     * @brief Legacy unstructured printf (routed to Info / "app").
-     */
-    static void printf(const char* fmt, ...)
-        __attribute__((format(printf, 1, 2)));
 };
 
 namespace detail {

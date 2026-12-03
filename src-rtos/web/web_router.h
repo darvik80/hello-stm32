@@ -28,6 +28,7 @@ public:
         const char* ctype;   ///< Content-Type value.
         const char* body;    ///< Body bytes; generated bodies point into the caller's scratch.
         uint32_t    len;     ///< Body length.
+        const char* content_encoding = nullptr; ///< Content-Encoding value (e.g. "gzip"), or nullptr.
     };
 
     /**
