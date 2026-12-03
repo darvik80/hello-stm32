@@ -12,6 +12,10 @@
 /// Max single CoAP datagram size (header + options + payload).
 constexpr size_t kCoapPacketMax = 640;
 
+/// Default RFC 7959 Block1 size exponent: 4 -> 256 bytes per block.
+constexpr uint8_t kCoapBlockSzx  = 4;
+constexpr size_t  kCoapBlockSize = 16u << kCoapBlockSzx;
+
 /// Default CON request timeout (ms).
 constexpr uint32_t kCoapDefaultTimeoutMs = 5000;
 
@@ -59,6 +63,14 @@ public:
     CoapStatus poll(uint32_t timeout_ms);
 
 private:
+    CoapStatus exchange(const CoapRequest& req, CoapMessage* out_resp, uint32_t timeout_ms);
+    CoapStatus request_block1(uint8_t code,
+                              etl::string_view path,
+                              etl::string_view query,
+                              int32_t content_format,
+                              etl::string_view payload,
+                              CoapMessage* out_resp,
+                              uint32_t timeout_ms);
     uint16_t next_mid() noexcept { return ++mid_; }
     uint32_t next_token() noexcept { return ++tok_; }
     void     send_ack(uint16_t message_id) noexcept;

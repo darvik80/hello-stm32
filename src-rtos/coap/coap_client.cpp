@@ -60,32 +60,10 @@ void CoapClient::handle_unsolicited(const CoapMessage& msg)
     }
 }
 
-CoapStatus CoapClient::request(CoapType type,
-                               uint8_t code,
-                               etl::string_view path,
-                               etl::string_view query,
-                               int32_t content_format,
-                               etl::string_view payload,
-                               CoapMessage* out_resp,
-                               uint32_t timeout_ms)
+CoapStatus CoapClient::exchange(const CoapRequest& req,
+                                CoapMessage* out_resp,
+                                uint32_t timeout_ms)
 {
-    if (!open_) return CoapStatus::NotConnected;
-
-    uint8_t tok[4];
-    encode_u32_be(next_token(), tok);
-
-    CoapRequest req;
-    req.type           = type;
-    req.code           = code;
-    req.message_id     = next_mid();
-    req.token          = tok;
-    req.token_len      = 4;
-    req.path           = path;
-    req.query          = query;
-    req.observe        = -1;
-    req.content_format = content_format;
-    req.payload        = payload;
-
     const size_t n = CoapCodec::encode(req, tx_buf_, sizeof tx_buf_);
     if (n == 0) return CoapStatus::BufferTooSmall;
     if (!stream_.write(tx_buf_, n, nullptr, 0)) {
@@ -93,7 +71,7 @@ CoapStatus CoapClient::request(CoapType type,
         return CoapStatus::IoError;
     }
 
-    if (type == CoapType::NonConfirmable) {
+    if (req.type == CoapType::NonConfirmable) {
         return CoapStatus::Ok;
     }
 
@@ -141,7 +119,7 @@ CoapStatus CoapClient::request(CoapType type,
         }
 
         // Matching response (piggybacked ACK or separate CON/NON).
-        if (token_equals(msg, tok, 4)) {
+        if (token_equals(msg, req.token, req.token_len)) {
             if (msg.type == CoapType::Confirmable) {
                 send_ack(msg.message_id);
             }
@@ -152,6 +130,103 @@ CoapStatus CoapClient::request(CoapType type,
         // Unrelated datagram (e.g. Observe notification) -> dispatch so it is not lost.
         handle_unsolicited(msg);
     }
+}
+
+CoapStatus CoapClient::request_block1(uint8_t code,
+                                      etl::string_view path,
+                                      etl::string_view query,
+                                      int32_t content_format,
+                                      etl::string_view payload,
+                                      CoapMessage* out_resp,
+                                      uint32_t timeout_ms)
+{
+    uint8_t szx    = kCoapBlockSzx;
+    size_t  offset = 0;
+
+    while (offset < payload.size()) {
+        const size_t   bsize = static_cast<size_t>(16u) << szx;
+        const size_t   rem   = payload.size() - offset;
+        const size_t   chunk = (rem > bsize) ? bsize : rem;
+        const bool     more  = (offset + chunk) < payload.size();
+        const uint32_t num   = static_cast<uint32_t>(offset / bsize);
+
+        uint8_t tok[4];
+        encode_u32_be(next_token(), tok);
+
+        CoapRequest req;
+        req.type           = CoapType::Confirmable;
+        req.code           = code;
+        req.message_id     = next_mid();
+        req.token          = tok;
+        req.token_len      = 4;
+        req.path           = path;
+        req.query          = query;
+        req.observe        = -1;
+        req.content_format = content_format;
+        req.has_block1     = true;
+        req.block1         = CoapBlockOption{num, more, szx};
+        req.size1          = (offset == 0) ? static_cast<int32_t>(payload.size()) : -1;
+        req.payload        = etl::string_view(payload.data() + offset, chunk);
+
+        CoapMessage resp;
+        const CoapStatus st = exchange(req, &resp, timeout_ms);
+        if (st != CoapStatus::Ok) {
+            if (out_resp) *out_resp = resp;
+            return st;
+        }
+
+        offset += chunk;
+        if (!more) {
+            if (out_resp) *out_resp = resp;
+            return CoapStatus::Ok;
+        }
+
+        // RFC 7959 §2.5: intermediate blocks expect 2.31 Continue (or a smaller SZX).
+        if (resp.code != CoapCode::Continue) {
+            if (out_resp) *out_resp = resp;
+            return CoapStatus::ProtocolError;
+        }
+        if (resp.has_block1 && resp.block1.szx < szx) {
+            szx = resp.block1.szx;
+        }
+    }
+    return CoapStatus::Ok;
+}
+
+CoapStatus CoapClient::request(CoapType type,
+                               uint8_t code,
+                               etl::string_view path,
+                               etl::string_view query,
+                               int32_t content_format,
+                               etl::string_view payload,
+                               CoapMessage* out_resp,
+                               uint32_t timeout_ms)
+{
+    if (!open_) return CoapStatus::NotConnected;
+
+    // RFC 7959 Block1: split large CON POST/PUT payloads into blocks.
+    if (type == CoapType::Confirmable &&
+        (code == CoapCode::Post || code == CoapCode::Put) &&
+        payload.size() > kCoapBlockSize) {
+        return request_block1(code, path, query, content_format, payload, out_resp, timeout_ms);
+    }
+
+    uint8_t tok[4];
+    encode_u32_be(next_token(), tok);
+
+    CoapRequest req;
+    req.type           = type;
+    req.code           = code;
+    req.message_id     = next_mid();
+    req.token          = tok;
+    req.token_len      = 4;
+    req.path           = path;
+    req.query          = query;
+    req.observe        = -1;
+    req.content_format = content_format;
+    req.payload        = payload;
+
+    return exchange(req, out_resp, timeout_ms);
 }
 
 CoapStatus CoapClient::observe(etl::string_view path,

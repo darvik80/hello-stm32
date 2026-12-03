@@ -148,6 +148,7 @@ size_t CoapCodec::encode(const CoapRequest& req, uint8_t* out, size_t cap) noexc
 
     // Options must be encoded in ascending Option Number order:
     // Observe (6) < Uri-Path (11) < Content-Format (12) < Uri-Query (15)
+    // < Block2 (23) < Block1 (27) < Size1 (60)
     uint16_t prev_num = 0;
 
     if (req.observe >= 0) {
@@ -169,6 +170,24 @@ size_t CoapCodec::encode(const CoapRequest& req, uint8_t* out, size_t cap) noexc
     }
     if (!req.query.empty()) {
         if (!write_split_options(prev_num, CoapOption::UriQuery, req.query, '&', out, cap, pos)) {
+            return 0;
+        }
+    }
+    if (req.has_block2) {
+        if (!write_uint_option(prev_num, CoapOption::Block2,
+                               req.block2.encode(), out, cap, pos)) {
+            return 0;
+        }
+    }
+    if (req.has_block1) {
+        if (!write_uint_option(prev_num, CoapOption::Block1,
+                               req.block1.encode(), out, cap, pos)) {
+            return 0;
+        }
+    }
+    if (req.size1 >= 0) {
+        if (!write_uint_option(prev_num, CoapOption::Size1,
+                               static_cast<uint32_t>(req.size1), out, cap, pos)) {
             return 0;
         }
     }
@@ -241,6 +260,12 @@ CoapStatus CoapCodec::decode(const uint8_t* data, size_t len, CoapMessage& out) 
             out.observe     = read_uint(data + pos, opt_len);
         } else if (opt_num == CoapOption::ContentFormat) {
             out.content_format = static_cast<int32_t>(read_uint(data + pos, opt_len));
+        } else if (opt_num == CoapOption::Block2) {
+            out.has_block2 = true;
+            out.block2     = CoapBlockOption::decode(read_uint(data + pos, opt_len));
+        } else if (opt_num == CoapOption::Block1) {
+            out.has_block1 = true;
+            out.block1     = CoapBlockOption::decode(read_uint(data + pos, opt_len));
         }
         pos += opt_len;
     }

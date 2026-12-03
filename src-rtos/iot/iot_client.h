@@ -14,10 +14,10 @@
 namespace cogitor::iot {
 
 /// Max JSON size for `rpc-list` response payload.
-constexpr size_t kIotRpcListMax = 512;
+constexpr size_t kIotRpcListMax = 896;
 
 /// Max JSON size for a single RPC response envelope (`{"id":...,"code":...,"message":...,"data":...}`).
-constexpr size_t kIotRpcRespMax = 600;
+constexpr size_t kIotRpcRespMax = 960;
 
 /// Max size of a queued inbound RPC request (dispatched outside MqttClient's callback).
 constexpr size_t kIotRpcIdMax     = 32;

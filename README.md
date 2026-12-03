@@ -62,7 +62,8 @@ SWO (PB3) не используется: линия занята SPI1 для W25
 | Слой | Ключевые файлы | Отвечает за |
 | --- | --- | --- |
 | Процессы | `src-rtos/main.cpp` | пять процессов scmRTOS, объекты синхронизации, подключение модулей, метрики CPU и RAM |
-| HTTP | `src-rtos/web/web_server.*`, `web/web_router.*`, `web/assets/` | цикл «принять → маршрут → ответ», маршруты, статические ассеты, 404 |
+| Апплеты | `src-rtos/applet/`, `src-applet/` | загрузчик переносимых `.app` (ABI 3), релокация, экспорт/импорт, встроенные `http` и `store`, `site` |
+| HTTP | `src-applet/http/`, `src-rtos/web/web_router.*`, `web/assets/` | цикл «принять → маршрут/апплеты → ответ» в апплете `http`, маршруты API/LED/IP, страница 404 |
 | Шов транспорта | `src-rtos/web_transport.h`, `src-rtos/byte_stream.h` | интерфейсы `WebTransport` (HTTP) и `ByteStream` (MQTT / CoAP / DTLS) |
 | Адаптеры ESP-AT | `src-rtos/esp-at/esp_at_stream.*` | `EspAtHttpTransport` (HTTP), `EspAtMqttStream` (TCP/TLS) и `EspAtUdpStream` (UDP-датаграммы) |
 | Драйвер ESP-AT | `src-rtos/esp-at/esp_at_driver.*` | единственный владелец USART3: разбор потока, последовательность AT, очереди запросов |
@@ -78,8 +79,9 @@ SWO (PB3) не используется: линия занята SPI1 для W25
 | BSP | `src-rtos/board/` | векторы, `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
 | CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, типы Cortex-M4F |
 
-`WebServer`, `WebRouter`, `EspAt` (кодек), `MqttCodec`, `MqttClient`, `IotClient`,
-кольца и JSON не зависят от ОС и регистров. Поэтому они собираются и тестируются на хосте.
+Апплеты (`http`, `site`, `store`), `WebRouter`, `EspAt` (кодек), `MqttCodec`, `MqttClient`,
+`CoapCodec`, `CoapClient`, `IotClient`, кольца и JSON не зависят от ОС и регистров. Поэтому
+они собираются и тестируются на хосте.
 
 ### Процессы
 
@@ -183,7 +185,7 @@ sequenceDiagram
 | `GET /api/led/on`, `/off`, `/toggle` | меняет D2 и возвращает новое состояние |
 | `GET /led/on`, `/off`, `/toggle` | то же, но отдаёт страницу |
 | `GET /ip` | IP станции текстом |
-| `GET /cat`, `/cat.jpg`, `/cat-broken`, `/favicon.ico`, `/favicon.png` | статика из FLASH |
+| `GET /cat.jpg`, `/cat-broken.jpg`, `/favicon.ico` | статика с флеша `/flash/site/` (апплет `site`) |
 | любой другой путь | HTML-страница 404 |
 
 ### Путь IoT (MQTT / CoAP)
@@ -330,9 +332,12 @@ hello-stm32f4/
 ├── third_party/
 │   ├── scmrtos/                # scmRTOS 5.2.0 + порт Cortex-M4F GCC
 │   ├── etl/                    # Embedded Template Library (header-only)
+│   ├── cjson/                  # cJSON для разбора и сборки JSON в IoT
 │   └── doctest/doctest.h       # doctest для хост-тестов
+├── src-applet/                 # переносимые апплеты (.app, ABI 3): http, site, store, demolib, demouse
 ├── src-rtos/                   # прошивка hello_rtos
-│   ├── main.cpp                # процессы, объекты синхронизации, метрики, RPC led
+│   ├── main.cpp                # процессы, объекты синхронизации, метрики, RPC
+│   ├── applet/                 # загрузчик, ABI, релокация, хост-API, встроенные http и store
 │   ├── board/                  # startup.c, board.*, retarget.c
 │   ├── driver/                 # pin.h, uart.* — GPIO и регистры USART
 │   ├── esp-at/                 # ESP-AT: драйвер, адаптеры, кодек, UART
@@ -348,7 +353,7 @@ hello-stm32f4/
 │   ├── storage/                # w25q16.* — внешняя SPI-флеш W25Q16 (SPI1): идентификация
 │   ├── service/                # LedService, BlinkService
 │   ├── utils/                  # rx_ring.h, dma_rx_ring.h
-│   ├── web/                    # web_server.*, web_router.*, assets/ (страницы в gzip, см. «Веб-страницы»)
+│   ├── web/                    # web_router.*, static_files.h, assets/ (страница 404 в gzip)
 │   ├── log.*                   # логгер с уровнями и sink
 │   ├── web_transport.h, byte_stream.h, led.h, service.h   # интерфейсы слоёв
 │   ├── etl_profile.h           # профиль ETL для прошивки
@@ -530,8 +535,9 @@ USART2, 115200 8N1. Пример (адреса и SSID — заглушки):
 не прошивает. В него входит тот же код, что и в `hello_rtos`:
 
 * ESP-AT: `esp-at/esp_at.cpp`, `esp-at/esp_at_ipd.cpp`;
-* HTTP: `web/web_router.cpp`, `web/web_server.cpp`, ассеты;
-* MQTT: `mqtt/mqtt_codec.cpp`, `mqtt/mqtt_frame.cpp`, `mqtt/mqtt_client.cpp`;
+* HTTP и апплеты: `web/web_router.cpp`, `src-applet/http/http_applet.cpp`, `site`, `store`,
+  `applet/applet_format.h`, `applet/applet_arena.h`, `applet/applet_link.h`, ассеты;
+* MQTT и CoAP: `mqtt/`, `coap/` (включая Block-Wise RFC 7959);
 * IoT: `iot/iot_json.cpp`, `iot/iot_rpc.cpp`, `iot/iot_client.cpp`,
   `iot/iot_device_info.cpp`, `iot/iot_log_sink.cpp`, `iot/iot_metrics.cpp`;
 * кольца: `utils/rx_ring.h`, `utils/dma_rx_ring.h`.
@@ -550,7 +556,13 @@ MQTT-клиент тестируется на сценарии обмена па
 | `tests/rx_ring_test.cpp` | FIFO, ёмкость, переполнение, перенос индексов, `reset()` |
 | `tests/dma_rx_ring_test.cpp` | индексы от NDTR, перенос через границу, полный круг, потери, `reset()` |
 | `tests/web_router_test.cpp` | маршруты, состояние LED, скорость линии в JSON, экранирование SSID, 404 |
-| `tests/web_server_test.cpp` | цикл «приём → маршрут → ответ», эффект на LED, лог, ошибка отправки |
+| `tests/applet_http_test.cpp` | апплет `http`: приём → маршруты/диспетчер → ответ, LED, лог, ошибка отправки |
+| `tests/applet_site_test.cpp` | апплет `site`: отдача статики и `.gz` с флеша |
+| `tests/applet_store_test.cpp` | апплет `store`: загрузка файлов (PUT), токен, форматирование |
+| `tests/applet_format_test.cpp` | заголовок `.app`, CRC-32, проверка ABI |
+| `tests/applet_arena_test.cpp` | размещение образов апплетов |
+| `tests/applet_link_test.cpp` | релокация, таблицы экспорта/импорта |
+| `tests/coap_test.cpp` | кодек CoAP, Observe, Block-Wise |
 | `tests/mqtt_codec_test.cpp` | переменные целые, UTF-8, топики и фильтры, кодирование и декодирование пакетов |
 | `tests/mqtt_client_test.cpp` | CONNECT/CONNACK, QoS 0 и QoS 1, PUBACK и DUP, alias, keep-alive, SUBSCRIBE, DISCONNECT |
 | `tests/iot_client_test.cpp` | топики, JSON, RPC, атрибуты, `+IPD` с мультиплексированием, метрики, логи |

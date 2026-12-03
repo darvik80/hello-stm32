@@ -6,18 +6,24 @@
 
 #include "etl/string_view.h"
 
+struct cJSON;
+
 namespace cogitor::iot {
 
 /**
- * @brief Bounded, zero-allocation JSON writer.
+ * @brief Bounded JSON writer backed by cJSON.
  *
- * Writes into a caller-supplied buffer. Any overflow sets a sticky error flag
- * (ok() becomes false) and leaves the buffer null-terminated at its last valid
- * position. Designed for telemetry, attributes, RPC responses and rpc-list.
+ * Builds a cJSON tree and renders it unformatted into the caller-supplied buffer
+ * when the root object/array closes. Any allocation or buffer overflow sets a
+ * sticky error flag (ok() becomes false).
  */
 class JsonWriter {
 public:
     JsonWriter(char* buf, size_t cap) noexcept;
+    ~JsonWriter() noexcept;
+
+    JsonWriter(const JsonWriter&)            = delete;
+    JsonWriter& operator=(const JsonWriter&) = delete;
 
     bool ok() const noexcept { return ok_; }
     size_t size() const noexcept { return len_; }
@@ -28,10 +34,10 @@ public:
     void begin_array() noexcept;
     void end_array() noexcept;
 
-    /// Write `"key":` (inserting a comma if needed). Follow with a value call.
+    /// Set the key for the next value inside the current object.
     void key(etl::string_view k) noexcept;
 
-    /// Value writers (each inserts a comma if inside an array after a prior item).
+    /// Value writers.
     void value_str(etl::string_view s) noexcept;
     void value_int(int64_t v) noexcept;
     void value_bool(bool v) noexcept;
@@ -46,41 +52,42 @@ public:
     void kv_raw(etl::string_view k, etl::string_view r) noexcept { key(k); value_raw(r); }
 
 private:
-    void put(char c) noexcept;
-    void put_raw(etl::string_view s) noexcept;
-    void put_escaped(etl::string_view s) noexcept;
-    void before_value() noexcept;
+    static constexpr uint8_t kMaxDepth = 8;
 
-    char*  buf_;
-    size_t cap_;
-    size_t len_        = 0;
-    bool   ok_         = true;
-    bool   need_comma_ = false;
-    bool   after_key_  = false;
+    void attach(cJSON* item, bool push_container) noexcept;
+    void close_container() noexcept;
+
+    char*   buf_;
+    size_t  cap_;
+    size_t  len_        = 0;
+    bool    ok_         = true;
+    cJSON*  root_       = nullptr;
+    cJSON*  stack_[kMaxDepth]{};
+    uint8_t depth_      = 0;
+    char    key_buf_[64]{};
+    bool    has_key_    = false;
 };
 
 /**
  * @brief Find the raw JSON slice for top-level @p key in a JSON object @p json.
  *
  * Returns true and sets @p out_raw to the exact value token (e.g. `"hello"`,
- * `123`, `true`, `{...}`, `[...]`, `null`). Zero allocation.
+ * `123`, `true`, `{...}`, `[...]`, `null`).
  */
 bool json_find_raw(etl::string_view json, etl::string_view key, etl::string_view& out_raw) noexcept;
 
 /**
- * @brief Extract a top-level string value (unquoted view; no unescaping).
- *
- * If the value is a JSON string `"abc"`, sets @p out to `abc` and returns true.
+ * @brief Extract a top-level string value (unquoted view into @p json).
  */
 bool json_get_string(etl::string_view json, etl::string_view key, etl::string_view& out) noexcept;
 
 /**
- * @brief Extract a top-level integer value (base-10 signed 64-bit).
+ * @brief Extract a top-level integer value (base-10 signed 64-bit) using cJSON.
  */
 bool json_get_int(etl::string_view json, etl::string_view key, int64_t& out) noexcept;
 
 /**
- * @brief Extract a top-level boolean value (`true` or `false`).
+ * @brief Extract a top-level boolean value (`true` or `false`) using cJSON.
  */
 bool json_get_bool(etl::string_view json, etl::string_view key, bool& out) noexcept;
 

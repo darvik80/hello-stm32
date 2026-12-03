@@ -93,4 +93,4 @@ int handle(const AppletHost* host, const AppletRequest* req)
 
 // The core finds the entry table at the start of the image (section .applet_info).
 __attribute__((used, section(".applet_info")))
-const AppletInfo applet_info = {APPLET_ABI, "site", claims, handle};
+const AppletInfo applet_info = {APPLET_ABI, "site", claims, handle, nullptr, 0, nullptr, 0, nullptr};

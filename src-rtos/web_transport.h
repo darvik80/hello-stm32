@@ -38,7 +38,7 @@ public:
 /**
  * @brief Transport the HTTP server runs on.
  *
- * Abstracts where requests come from and how responses leave, so WebServer stays
+ * Abstracts where requests come from and how responses leave, so the HTTP applet stays
  * independent of the underlying link. A concrete adapter maps these calls onto a
  * specific protocol (ESP-AT over USART3: esp-at/esp_at_stream.h) and is the only
  * place that knows its framing, flow control and command syntax.

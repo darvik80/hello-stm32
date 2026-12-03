@@ -35,22 +35,24 @@ add_executable(host_tests
   rx_ring_test.cpp
   dma_rx_ring_test.cpp
   web_router_test.cpp
-  web_server_test.cpp
   mqtt_codec_test.cpp
   mqtt_client_test.cpp
   iot_client_test.cpp
   coap_test.cpp
   lfs_volume_test.cpp
   applet_format_test.cpp
+  applet_arena_test.cpp
+  applet_link_test.cpp
   applet_site_test.cpp
   applet_store_test.cpp
+  applet_http_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
+  ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c
   ${FIRMWARE_ROOT}/src-rtos/storage/lfs_volume.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_router.cpp
-  ${FIRMWARE_ROOT}/src-rtos/web/web_server.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/assets/not_found_page.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_codec.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_frame.cpp
@@ -74,6 +76,7 @@ target_include_directories(host_tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/os_shim
   ${FIRMWARE_ROOT}/third_party/etl/include
   ${FIRMWARE_ROOT}/third_party/littlefs  # lfs.h, as the firmware build sees it
+  ${FIRMWARE_ROOT}/third_party/cjson     # cJSON.h
 )
 
 # LittleFS is built the same way as in the firmware: no malloc, no debug output.

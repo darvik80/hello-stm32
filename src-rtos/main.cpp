@@ -10,13 +10,14 @@
 //*       pr2  TProcEsp   - ESP-AT driver: sole owner of USART3. Parses the byte
 //*                          stream, sequences AT commands and CIPSEND, and hands
 //*                          HTTP requests and MQTT payload to their processes.
-//*       pr3  TProcHttp  - WebServer on connections 0..3 (waits for requests).
+//*       pr3  TProcHttp  - opens the link, then hands requests to the http applet.
 //*       pr4  TProcIot   - Cogitor IoT MQTT 5.0 client on connection 4.
 //*
 //******************************************************************************
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "stm32f4xx.h"   // __WFI, NVIC_SystemReset
 #include "board/board.h"   // board_init(), uart retarget via _write()
@@ -49,17 +50,15 @@
 #include "service/led_service.h"
 #include "applet/applet_host.h"
 #include "applet/applet_loader.h"
+#include "cJSON.h"
 #include "storage/card_fs.h"
 #include "storage/flash_fs.h"
 #include "storage/sd_card.h"
 #include "storage/w25q16.h"
-#include "web/web_server.h"
-
 extern "C" {
 extern char _sidata;
 extern char _sdata;
 extern char _edata;
-extern char _end;
 extern char _estack;
 }
 
@@ -165,29 +164,32 @@ void on_app_rpc(cogitor::iot::IotClient& iot,
 // RAM accounting.
 //
 // SRAM holds, from the bottom: static data (.data/.bss, including every process
-// stack), the free area, and the ISR stack (MSP, growing down from _estack).
+// stack), the heap (_end .. __heap_end, bounded by _sbrk), and the area above it:
+// free SRAM and the ISR stack (MSP, growing down from _estack).
 // Processes run on PSP inside their own stacks, so the ISR stack is the only
-// one that moves with interrupts. The free area between _end and the ISR stack
-// is painted with the scmRTOS stack pattern before the scheduler starts; the
-// lowest word that no longer holds the pattern is the deepest ISR usage since boot.
+// one that moves with interrupts. The area from __heap_end up to main's SP is
+// painted with the scmRTOS stack pattern before the scheduler starts; the lowest
+// word that no longer holds the pattern is the deepest ISR usage since boot.
 //
-//   freeRam    = (MSP - _end) + unused words of all process stacks (high-water)
-//   minFreeRam = (lowest ISR word - _end) + the same process term
+//   freeRam    = (MSP - heap break) + unused words of all process stacks (high-water)
+//   minFreeRam = (lowest ISR word - heap peak) + the same process term
 //
-// Both values are in bytes. minFreeRam never exceeds freeRam; they differ by the
-// deepest ISR usage since boot.
+// The heap break is the current top of malloc memory; the heap peak is its
+// highest value since boot, so a short-lived allocation still lowers minFreeRam.
+// Both values are in bytes. minFreeRam never exceeds freeRam.
 //------------------------------------------------------------------------------
 uintptr_t g_ram_paint_top = 0;              ///< Painted area ends here (exclusive): main's SP.
 
-uintptr_t ram_bottom() noexcept
+uintptr_t reserved_bottom() noexcept
 {
-    return (reinterpret_cast<uintptr_t>(&_end) + 3u) & ~static_cast<uintptr_t>(3u);
+    // The painted area starts above the heap: heap words are not stack pattern.
+    return (heap_limit_addr() + 3u) & ~static_cast<uintptr_t>(3u);
 }
 
 uintptr_t isr_stack_low_addr() noexcept
 {
     const uintptr_t top = g_ram_paint_top;
-    uintptr_t p = ram_bottom();
+    uintptr_t p = reserved_bottom();
     while (p < top && *reinterpret_cast<volatile uint32_t*>(p) == scmRTOS_STACK_PATTERN) {
         p += 4u;
     }
@@ -207,12 +209,12 @@ uint32_t process_stack_unused_bytes() noexcept
 uint32_t measure_free_ram_bytes() noexcept
 {
     const uintptr_t msp = static_cast<uintptr_t>(__get_MSP());
-    return static_cast<uint32_t>(msp - ram_bottom()) + process_stack_unused_bytes();
+    return static_cast<uint32_t>(msp - heap_break_addr()) + process_stack_unused_bytes();
 }
 
 uint32_t measure_min_free_ram_bytes() noexcept
 {
-    return static_cast<uint32_t>(isr_stack_low_addr() - ram_bottom()) + process_stack_unused_bytes();
+    return static_cast<uint32_t>(isr_stack_low_addr() - heap_peak_addr()) + process_stack_unused_bytes();
 }
 
 uint32_t rtos_now_ms()
@@ -336,8 +338,6 @@ constexpr EspUart::RxStrategy kEspRxStrategy = EspUart::RxStrategy::Dma;
 EspUart                    g_esp_uart(kEspRxStrategy);
 EspAtDriver                g_esp_driver(g_esp_uart, esp_rx_event);
 EspAtHttpTransport         g_web_transport(g_esp_driver);
-WebServer                  g_web_server(g_web_transport, g_led_web);
-
 applet::Loader             g_applets;   // applets run from /flash/apps/, see applet/applet_loader.h
 #if IOT_TRANSPORT == IOT_TRANSPORT_COAP
 EspAtUdpStream             g_coap_stream(g_esp_driver);
@@ -408,21 +408,28 @@ bool copy_applet_name(etl::string_view in, char* out, size_t cap) noexcept
 /**
  * @brief Desired attribute "apps": {"site":"running","store":"stopped"}.
  *
- * Only the names present are changed. A change is saved to flash and reported back.
+ * Each name is any applet on flash, not a fixed list. Only the names present are
+ * changed. A change is saved to flash and reported back.
  */
 void apply_desired_apps(etl::string_view obj)
 {
-    etl::string_view apps;
-    if (!cogitor::iot::json_find_raw(obj, "apps", apps) || apps.empty() || apps.front() != '{')
+    cJSON* root = cJSON_ParseWithLength(obj.data(), obj.size());
+    if (!root) return;
+
+    const cJSON* apps = cJSON_GetObjectItemCaseSensitive(root, "apps");
+    if (!cJSON_IsObject(apps)) {
+        cJSON_Delete(root);
         return;
+    }
 
     bool changed = false;
-    for (uint8_t i = 0; i < applet::Loader::kSlots; ++i) {
-        const char* name = g_applets.name_at(i);
-        etl::string_view want;
-        if (!cogitor::iot::json_get_string(apps, name, want))
-            continue;
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, apps) {
+        if (!item->string || !cJSON_IsString(item) || !item->valuestring) continue;
+        const char* name = item->string;
+        if (!applet::Loader::valid_name(name)) continue;
 
+        const etl::string_view want(item->valuestring);
         const bool running = g_applets.state(name) == applet::SlotState::Running;
         char err[48];
         if (want == "running" && !running) {
@@ -433,6 +440,7 @@ void apply_desired_apps(etl::string_view obj)
             else LOG_WARN("iot", "desired apps: %s not stopped: %s", name, err);
         }
     }
+    cJSON_Delete(root);
 
     if (changed) {
         g_applets.save_autostart();
@@ -441,7 +449,7 @@ void apply_desired_apps(etl::string_view obj)
 }
 
 /**
- * @brief RPC "app": action=start|stop|status, name=site|store.
+ * @brief RPC "app": action=start|stop|status, name=<applet> (the file apps/<name>.app).
  *
  * Replies with the status JSON. start/stop persist the running set to flash.
  */
@@ -470,9 +478,9 @@ void on_app_rpc(cogitor::iot::IotClient& iot,
         return;
     }
 
-    char name[16];
-    if (!copy_applet_name(name_sv, name, sizeof name) || !g_applets.known(name)) {
-        iot.respond_rpc(request_id, 400, "unknown applet (use site|store)");
+    char name[APPLET_NAME_CAP];
+    if (!copy_applet_name(name_sv, name, sizeof name) || !applet::Loader::valid_name(name)) {
+        iot.respond_rpc(request_id, 400, "invalid applet name (a-z, 0-9, _; the file apps/<name>.app)");
         return;
     }
 
@@ -658,15 +666,14 @@ int main()
     probe_w25q16();
     probe_card_fs();
     probe_flash_fs();
-    applet_host::bind(g_web_transport);
-    g_web_server.set_dispatch(&g_applets);
+    applet_host::bind(g_web_transport, g_led_web, g_applets);
 
     // Mark the free SRAM below main's frame for ISR stack-depth tracking. main() never
     // returns, so its frame (above the current SP) stays put. Interrupts are masked and
     // the loop makes no calls: nothing may push onto the stack while it is being written.
     {
         const uintptr_t top = static_cast<uintptr_t>(__get_MSP());
-        volatile uint32_t* p = reinterpret_cast<volatile uint32_t*>(ram_bottom());
+        volatile uint32_t* p = reinterpret_cast<volatile uint32_t*>(reserved_bottom());
         __disable_irq();
         for (; reinterpret_cast<uintptr_t>(p) < top; ++p) {
             *p = scmRTOS_STACK_PATTERN;
@@ -680,6 +687,34 @@ int main()
 }
 
 //------------------------------------------------------------------------------
+/// The HTTP process body: brings the link up, then lets the http applet serve requests.
+/// Never returns. The http applet is restarted if it is not running, so the board stays
+/// reachable whatever happened to it.
+[[noreturn]] void serve_http(const char* ssid, const char* pass, int port)
+{
+    for (;;) {
+        char ip[40] = {};
+        if (!g_web_transport.open(ssid, pass, port, ip, sizeof ip)) {
+            OS::sleep(3000);
+            continue;
+        }
+        applet_host::set_station(ssid, ip);
+        LOG_INFO("http", "HTTP server on http://%s/ (port %d)", ip, port);
+        g_led_web.set(false);
+
+        for (;;) {
+            if (g_applets.state(applet::Loader::kWebApplet) != applet::SlotState::Running) {
+                char err[48];
+                if (!g_applets.start(applet::Loader::kWebApplet, err, sizeof err))
+                    LOG_WARN("http", "cannot start the http applet: %s", err);
+                OS::sleep(1000);
+                continue;
+            }
+            g_applets.serve();   // one request, or nothing when the transport was idle
+        }
+    }
+}
+
 namespace OS {
 
     template <>
@@ -712,7 +747,7 @@ namespace OS {
     OS_PROCESS void TProcHttp::exec()
     {
         g_applets.load_autostart();   // the applets that were running before the last reboot
-        g_web_server.run(kWifiSsid, kWifiPass, kServerPort);   // bring-up, then serves forever
+        serve_http(kWifiSsid, kWifiPass, kServerPort);   // bring-up, then serves forever
     }
 
     template <>
@@ -722,7 +757,7 @@ namespace OS {
         g_iot_client.rpc().add("led", kLedRpcParams, on_led_rpc, nullptr,
                                "Control board LED (on/off/toggle/status)");
         g_iot_client.rpc().add("app", kAppRpcParams, on_app_rpc, nullptr,
-                               "Start/stop an applet from flash (action=start|stop|status, name=site|store)");
+                               "Start/stop an applet from flash (action=start|stop|status, name=<applet>)");
         g_iot_client.set_attribute_update_callback(
             cogitor::iot::AttributeUpdateCallback::create<on_attr_update>());
         g_iot_client.set_attribute_response_callback(

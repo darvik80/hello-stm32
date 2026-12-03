@@ -9,7 +9,7 @@
  * Maps a request path plus the indicator state it observes to a complete
  * response and, when the path asks for it, an action on the indicator. The page
  * template, the JSON rendering and the state transition live here rather than in
- * WebServer so that every branch is reachable without a board.
+ * the http applet so that every branch is reachable without a board.
  */
 class WebRouter {
 public:

@@ -1,11 +1,16 @@
 #include "iot/iot_json.h"
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+#include "cJSON.h"
 
 namespace cogitor::iot {
 
 //------------------------------------------------------------------------------
-// JsonWriter
+// JsonWriter (backed by cJSON)
 //------------------------------------------------------------------------------
 
 JsonWriter::JsonWriter(char* buf, size_t cap) noexcept
@@ -18,153 +23,189 @@ JsonWriter::JsonWriter(char* buf, size_t cap) noexcept
     }
 }
 
-void JsonWriter::put(char c) noexcept
+JsonWriter::~JsonWriter() noexcept
 {
-    if (!ok_) return;
-    if (len_ + 1 >= cap_) { // leave room for '\0'
+    if (root_) {
+        cJSON_Delete(root_);
+        root_ = nullptr;
+    }
+}
+
+void JsonWriter::attach(cJSON* item, bool push_container) noexcept
+{
+    if (!ok_ || !item) {
+        if (item) cJSON_Delete(item);
         ok_ = false;
         return;
     }
-    buf_[len_++] = c;
-    buf_[len_]   = '\0';
-}
 
-void JsonWriter::put_raw(etl::string_view s) noexcept
-{
-    if (!ok_) return;
-    if (len_ + s.size() >= cap_) {
-        ok_ = false;
-        return;
-    }
-    if (!s.empty()) {
-        std::memcpy(buf_ + len_, s.data(), s.size());
-        len_ += s.size();
-    }
-    buf_[len_] = '\0';
-}
-
-void JsonWriter::put_escaped(etl::string_view s) noexcept
-{
-    put('"');
-    for (char c : s) {
-        switch (c) {
-        case '"':  put_raw("\\\""); break;
-        case '\\': put_raw("\\\\"); break;
-        case '\n': put_raw("\\n");  break;
-        case '\r': put_raw("\\r");  break;
-        case '\t': put_raw("\\t");  break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                // Control chars: \u00XX
-                static constexpr char kHex[] = "0123456789abcdef";
-                const unsigned char u = static_cast<unsigned char>(c);
-                char esc[6] = {'\\', 'u', '0', '0', kHex[u >> 4], kHex[u & 0x0F]};
-                put_raw(etl::string_view(esc, 6));
-            } else {
-                put(c);
-            }
-            break;
+    if (depth_ == 0) {
+        if (root_) {
+            cJSON_Delete(item);
+            ok_ = false;
+            return;
         }
+        root_ = item;
+        if (push_container) {
+            stack_[depth_++] = item;
+        }
+        return;
     }
-    put('"');
+
+    cJSON* parent = stack_[depth_ - 1];
+    bool added = false;
+    if (cJSON_IsObject(parent)) {
+        if (!has_key_) {
+            cJSON_Delete(item);
+            ok_ = false;
+            return;
+        }
+        added    = cJSON_AddItemToObject(parent, key_buf_, item) != 0;
+        has_key_ = false;
+    } else {
+        added = cJSON_AddItemToArray(parent, item) != 0;
+    }
+
+    if (!added) {
+        cJSON_Delete(item);
+        ok_ = false;
+        return;
+    }
+
+    if (push_container) {
+        if (depth_ >= kMaxDepth) {
+            ok_ = false;
+            return;
+        }
+        stack_[depth_++] = item;
+    }
 }
 
-void JsonWriter::before_value() noexcept
+void JsonWriter::close_container() noexcept
 {
-    if (after_key_) {
-        after_key_ = false;
-    } else if (need_comma_) {
-        put(',');
+    if (!ok_ || depth_ == 0) {
+        ok_ = false;
+        return;
+    }
+    --depth_;
+    has_key_ = false;
+
+    if (depth_ == 0 && root_) {
+        // cJSON_PrintPreallocated requires room for NUL + small safety margin.
+        if (cJSON_PrintPreallocated(root_, buf_, static_cast<int>(cap_), 0) != 0) {
+            len_ = std::strlen(buf_);
+        } else {
+            ok_     = false;
+            len_    = 0;
+            buf_[0] = '\0';
+        }
+        cJSON_Delete(root_);
+        root_ = nullptr;
     }
 }
 
 void JsonWriter::begin_object() noexcept
 {
-    before_value();
-    put('{');
-    need_comma_ = false;
+    attach(cJSON_CreateObject(), true);
 }
 
 void JsonWriter::end_object() noexcept
 {
-    put('}');
-    need_comma_ = true;
-    after_key_  = false;
+    close_container();
 }
 
 void JsonWriter::begin_array() noexcept
 {
-    before_value();
-    put('[');
-    need_comma_ = false;
+    attach(cJSON_CreateArray(), true);
 }
 
 void JsonWriter::end_array() noexcept
 {
-    put(']');
-    need_comma_ = true;
-    after_key_  = false;
+    close_container();
 }
 
 void JsonWriter::key(etl::string_view k) noexcept
 {
-    if (need_comma_) put(',');
-    put_escaped(k);
-    put(':');
-    need_comma_ = false;
-    after_key_  = true;
+    if (!ok_) return;
+    if (k.size() >= sizeof key_buf_) {
+        ok_ = false;
+        return;
+    }
+    if (!k.empty()) std::memcpy(key_buf_, k.data(), k.size());
+    key_buf_[k.size()] = '\0';
+    has_key_ = true;
 }
 
 void JsonWriter::value_str(etl::string_view s) noexcept
 {
-    before_value();
-    put_escaped(s);
-    need_comma_ = true;
+    if (!ok_) return;
+    // cJSON_CreateString expects a NUL-terminated string.
+    char* tmp = static_cast<char*>(std::malloc(s.size() + 1u));
+    if (!tmp) {
+        ok_ = false;
+        return;
+    }
+    if (!s.empty()) std::memcpy(tmp, s.data(), s.size());
+    tmp[s.size()] = '\0';
+    cJSON* item = cJSON_CreateString(tmp);
+    std::free(tmp);
+    attach(item, false);
 }
 
 void JsonWriter::value_int(int64_t v) noexcept
 {
-    before_value();
+    if (!ok_) return;
     char tmp[24];
     size_t n = 0;
     uint64_t u = 0;
+    size_t pos = 0;
     if (v < 0) {
-        put('-');
+        tmp[pos++] = '-';
         u = static_cast<uint64_t>(-(v + 1)) + 1u;
     } else {
         u = static_cast<uint64_t>(v);
     }
+    char digits[20];
     do {
-        tmp[n++] = static_cast<char>('0' + (u % 10u));
+        digits[n++] = static_cast<char>('0' + (u % 10u));
         u /= 10u;
     } while (u != 0);
-    while (n > 0) put(tmp[--n]);
-    need_comma_ = true;
+    while (n > 0) tmp[pos++] = digits[--n];
+    tmp[pos] = '\0';
+    attach(cJSON_CreateRaw(tmp), false);
 }
 
 void JsonWriter::value_bool(bool v) noexcept
 {
-    before_value();
-    put_raw(v ? "true" : "false");
-    need_comma_ = true;
+    attach(cJSON_CreateBool(v ? 1 : 0), false);
 }
 
 void JsonWriter::value_null() noexcept
 {
-    before_value();
-    put_raw("null");
-    need_comma_ = true;
+    attach(cJSON_CreateNull(), false);
 }
 
 void JsonWriter::value_raw(etl::string_view raw_json) noexcept
 {
-    before_value();
-    put_raw(raw_json.empty() ? etl::string_view("null") : raw_json);
-    need_comma_ = true;
+    if (!ok_) return;
+    if (raw_json.empty()) {
+        attach(cJSON_CreateNull(), false);
+        return;
+    }
+    char* tmp = static_cast<char*>(std::malloc(raw_json.size() + 1u));
+    if (!tmp) {
+        ok_ = false;
+        return;
+    }
+    std::memcpy(tmp, raw_json.data(), raw_json.size());
+    tmp[raw_json.size()] = '\0';
+    cJSON* item = cJSON_CreateRaw(tmp);
+    std::free(tmp);
+    attach(item, false);
 }
 
 //------------------------------------------------------------------------------
-// Flat JSON reader
+// JSON reader helpers
 //------------------------------------------------------------------------------
 
 namespace {
@@ -181,9 +222,7 @@ void skip_ws(etl::string_view s, size_t& i) noexcept
     }
 }
 
-/// Parse a JSON string starting at s[i] == '"'. Advances i past the closing '"'.
-/// Sets @p inner to the slice between the quotes.
-bool parse_string(etl::string_view s, size_t& i, etl::string_view& inner) noexcept
+bool parse_string_slice(etl::string_view s, size_t& i, etl::string_view& inner) noexcept
 {
     if (i >= s.size() || s[i] != '"') return false;
     ++i;
@@ -201,8 +240,7 @@ bool parse_string(etl::string_view s, size_t& i, etl::string_view& inner) noexce
     return false;
 }
 
-/// Skip one JSON value starting at s[i]. Advances i past the value.
-bool skip_value(etl::string_view s, size_t& i) noexcept
+bool skip_value_slice(etl::string_view s, size_t& i) noexcept
 {
     skip_ws(s, i);
     if (i >= s.size()) return false;
@@ -210,7 +248,7 @@ bool skip_value(etl::string_view s, size_t& i) noexcept
     const char c = s[i];
     if (c == '"') {
         etl::string_view dummy;
-        return parse_string(s, i, dummy);
+        return parse_string_slice(s, i, dummy);
     }
     if (c == '{' || c == '[') {
         const char open  = c;
@@ -221,7 +259,7 @@ bool skip_value(etl::string_view s, size_t& i) noexcept
             const char ch = s[i];
             if (ch == '"') {
                 etl::string_view dummy;
-                if (!parse_string(s, i, dummy)) return false;
+                if (!parse_string_slice(s, i, dummy)) return false;
             } else if (ch == open) {
                 ++depth;
                 ++i;
@@ -235,7 +273,6 @@ bool skip_value(etl::string_view s, size_t& i) noexcept
         return depth == 0;
     }
 
-    // Primitive: number, true, false, null.
     const size_t start = i;
     while (i < s.size()) {
         const char ch = s[i];
@@ -246,6 +283,22 @@ bool skip_value(etl::string_view s, size_t& i) noexcept
         ++i;
     }
     return i > start;
+}
+
+cJSON* parse_object_item(etl::string_view json, etl::string_view key, cJSON*& out_root) noexcept
+{
+    out_root = nullptr;
+    if (json.empty() || key.empty() || key.size() >= 64u) return nullptr;
+    out_root = cJSON_ParseWithLength(json.data(), json.size());
+    if (!out_root || !cJSON_IsObject(out_root)) {
+        if (out_root) cJSON_Delete(out_root);
+        out_root = nullptr;
+        return nullptr;
+    }
+    char kbuf[64];
+    std::memcpy(kbuf, key.data(), key.size());
+    kbuf[key.size()] = '\0';
+    return cJSON_GetObjectItemCaseSensitive(out_root, kbuf);
 }
 
 } // namespace
@@ -259,11 +312,10 @@ bool json_find_raw(etl::string_view json, etl::string_view key, etl::string_view
 
     for (;;) {
         skip_ws(json, i);
-        if (i >= json.size()) return false;
-        if (json[i] == '}') return false;
+        if (i >= json.size() || json[i] == '}') return false;
 
         etl::string_view k;
-        if (!parse_string(json, i, k)) return false;
+        if (!parse_string_slice(json, i, k)) return false;
 
         skip_ws(json, i);
         if (i >= json.size() || json[i] != ':') return false;
@@ -271,7 +323,7 @@ bool json_find_raw(etl::string_view json, etl::string_view key, etl::string_view
 
         skip_ws(json, i);
         const size_t val_start = i;
-        if (!skip_value(json, i)) return false;
+        if (!skip_value_slice(json, i)) return false;
         const size_t val_end = i;
 
         if (k == key) {
@@ -285,7 +337,6 @@ bool json_find_raw(etl::string_view json, etl::string_view key, etl::string_view
             ++i;
             continue;
         }
-        if (json[i] == '}') return false;
         return false;
     }
 }
@@ -301,35 +352,31 @@ bool json_get_string(etl::string_view json, etl::string_view key, etl::string_vi
 
 bool json_get_int(etl::string_view json, etl::string_view key, int64_t& out) noexcept
 {
-    etl::string_view raw;
-    if (!json_find_raw(json, key, raw) || raw.empty()) return false;
-
-    size_t i = 0;
-    bool neg = false;
-    if (raw[i] == '-') {
-        neg = true;
-        ++i;
+    cJSON* root = nullptr;
+    const cJSON* item = parse_object_item(json, key, root);
+    bool ok = false;
+    if (item && cJSON_IsNumber(item)) {
+        const double d = item->valuedouble;
+        if (std::isfinite(d) && std::trunc(d) == d) {
+            out = static_cast<int64_t>(d);
+            ok  = true;
+        }
     }
-    if (i >= raw.size()) return false;
-
-    uint64_t acc = 0;
-    while (i < raw.size()) {
-        const char c = raw[i];
-        if (c < '0' || c > '9') return false;
-        acc = acc * 10u + static_cast<uint64_t>(c - '0');
-        ++i;
-    }
-    out = neg ? -static_cast<int64_t>(acc) : static_cast<int64_t>(acc);
-    return true;
+    if (root) cJSON_Delete(root);
+    return ok;
 }
 
 bool json_get_bool(etl::string_view json, etl::string_view key, bool& out) noexcept
 {
-    etl::string_view raw;
-    if (!json_find_raw(json, key, raw)) return false;
-    if (raw == "true")  { out = true;  return true; }
-    if (raw == "false") { out = false; return true; }
-    return false;
+    cJSON* root = nullptr;
+    const cJSON* item = parse_object_item(json, key, root);
+    bool ok = false;
+    if (item && cJSON_IsBool(item)) {
+        out = cJSON_IsTrue(item) != 0;
+        ok  = true;
+    }
+    if (root) cJSON_Delete(root);
+    return ok;
 }
 
 } // namespace cogitor::iot

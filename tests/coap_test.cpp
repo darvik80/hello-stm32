@@ -340,4 +340,111 @@ TEST_CASE("EspAtIpdParser datagram mode preserves UDP frame boundaries") {
     CHECK(p.datagram_available() == 0);
 }
 
+TEST_CASE("CoapCodec round-trips Block1, Block2 and Size1 options (RFC 7959)") {
+    const uint8_t tok[2] = {0xAB, 0xCD};
+    CoapRequest req;
+    req.type           = CoapType::Confirmable;
+    req.code           = CoapCode::Post;
+    req.message_id     = 0x1234;
+    req.token          = tok;
+    req.token_len      = 2;
+    req.path           = "/v1/r/res";
+    req.content_format = CoapContentFormat::ApplicationJson;
+    req.has_block2     = true;
+    req.block2         = CoapBlockOption{3, false, 4};
+    req.has_block1     = true;
+    req.block1         = CoapBlockOption{2, true, 4};
+    req.size1          = 700;
+    req.payload        = "chunk";
+
+    uint8_t wire[128]{};
+    const size_t n = CoapCodec::encode(req, wire, sizeof wire);
+    REQUIRE(n > 0);
+
+    CoapMessage dec;
+    REQUIRE(CoapCodec::decode(wire, n, dec) == CoapStatus::Ok);
+    CHECK(dec.has_block2);
+    CHECK(dec.block2.num == 3);
+    CHECK_FALSE(dec.block2.more);
+    CHECK(dec.block2.szx == 4);
+    CHECK(dec.block2.block_size() == 256);
+
+    CHECK(dec.has_block1);
+    CHECK(dec.block1.num == 2);
+    CHECK(dec.block1.more);
+    CHECK(dec.block1.szx == 4);
+    CHECK(dec.payload == "chunk");
+}
+
+TEST_CASE("CoapClient splits large CON POST into RFC 7959 Block1 chunks and handles SZX negotiation") {
+    g_fake_now = 1000;
+    FakeDatagramStream stream;
+
+    struct BlockServer {
+        std::string assembled;
+        int         blocks = 0;
+        bool        shrink_szx = false;
+
+        static void on_write(const Bytes& pkt, FakeDatagramStream& s, void* ctx)
+        {
+            auto* self = static_cast<BlockServer*>(ctx);
+            CoapMessage m;
+            if (CoapCodec::decode(pkt.data(), pkt.size(), m) != CoapStatus::Ok) return;
+            REQUIRE(m.has_block1);
+            ++self->blocks;
+            self->assembled.append(m.payload.data(), m.payload.size());
+
+            CoapRequest ack;
+            ack.type       = CoapType::Acknowledgement;
+            ack.code       = m.block1.more ? CoapCode::Continue : CoapCode::Changed;
+            ack.message_id = m.message_id;
+            ack.token      = m.token;
+            ack.token_len  = m.token_len;
+            ack.has_block1 = true;
+            ack.block1     = m.block1;
+            if (self->shrink_szx && m.block1.num == 0) {
+                ack.block1.szx = 3; // negotiate down to 128 bytes
+            }
+
+            uint8_t wire[64]{};
+            const size_t n = CoapCodec::encode(ack, wire, sizeof wire);
+            REQUIRE(n > 0);
+            s.push_rx(wire, n);
+        }
+    };
+
+    // 700-byte payload at default SZX=4 (256 B) -> 3 blocks (256 + 256 + 188)
+    std::string big(700, '\0');
+    for (size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>('a' + (i % 26));
+
+    BlockServer srv;
+    stream.responder     = &BlockServer::on_write;
+    stream.responder_ctx = &srv;
+
+    CoapClient client(stream, fake_clock);
+    REQUIRE(client.open("example.com", 5684, 1000));
+
+    CoapMessage resp;
+    const CoapStatus st = client.request(CoapType::Confirmable, CoapCode::Post, "/v1/r/res", "",
+                                         CoapContentFormat::ApplicationJson,
+                                         etl::string_view(big.data(), big.size()), &resp, 2000);
+    CHECK(st == CoapStatus::Ok);
+    CHECK(resp.code == CoapCode::Changed);
+    CHECK(srv.blocks == 3);
+    CHECK(srv.assembled == big);
+
+    // Now test server negotiating SZX down from 4 (256 B) to 3 (128 B):
+    // 256 + 128 + 128 + 128 + 60 = 5 blocks.
+    BlockServer srv2;
+    srv2.shrink_szx = true;
+    stream.responder_ctx = &srv2;
+
+    const CoapStatus st2 = client.request(CoapType::Confirmable, CoapCode::Post, "/v1/r/res", "",
+                                          CoapContentFormat::ApplicationJson,
+                                          etl::string_view(big.data(), big.size()), &resp, 2000);
+    CHECK(st2 == CoapStatus::Ok);
+    CHECK(srv2.blocks == 5);
+    CHECK(srv2.assembled == big);
+}
+
 } // TEST_SUITE

@@ -1,5 +1,5 @@
-/* Linker script for STM32F407VET6: 512K flash (384K code + 128K Sector 7 config), 128K SRAM
-   (96K firmware + 32K applet slots), 64K CCM RAM. */
+/* Linker script for STM32F407VET6: 512K flash (384K code + 128K Sector 7 config), 128K SRAM,
+   64K CCM RAM. */
 
 ENTRY(Reset_Handler)
 
@@ -9,10 +9,7 @@ MEMORY
 {
   FLASH  (rx)  : ORIGIN = 0x08000000, LENGTH = 384K
   CONFIG (r)   : ORIGIN = 0x08060000, LENGTH = 128K
-  /* Firmware RAM. The top 32K of SRAM is APPLET_RAM: two 16K slots for applet
-     images (src-rtos/applet/applet_loader.cpp). The firmware never links there. */
-  RAM         (xrw) : ORIGIN = 0x20000000, LENGTH = 96K
-  APPLET_RAM  (rwx) : ORIGIN = 0x20018000, LENGTH = 32K
+  RAM    (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
   CCMRAM (rw)  : ORIGIN = 0x10000000, LENGTH = 64K
 }
 
@@ -21,6 +18,7 @@ _config_flash_size  = LENGTH(CONFIG);
 
 SECTIONS
 {
+
   .isr_vector :
   {
     . = ALIGN(4);
@@ -84,14 +82,17 @@ SECTIONS
     _ebss = .;
   } > RAM
 
-  /* Link-time check that at least 2K stack + 512B heap fit into RAM. */
+  /* Heap and the reserved area above it. The heap (newlib malloc via _sbrk in
+   * src-rtos/board/retarget.c) grows from _end up to __heap_end and never goes
+   * beyond it. The ISR stack and the painted free area start at __heap_end. */
   ._user_heap_stack (NOLOAD) :
   {
     . = ALIGN(8);
     PROVIDE(end = .);
     PROVIDE(_end = .);
-    . = . + 0x200;
-    . = . + 0x800;
+    . = . + 0x8000;          /* heap: 32 KiB (applet images live here while loaded) */
+    PROVIDE(__heap_end = .);
+    . = . + 0x800;           /* 2 KiB minimum for the ISR stack */
     . = ALIGN(8);
   } > RAM
 

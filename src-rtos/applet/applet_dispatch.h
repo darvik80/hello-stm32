@@ -6,7 +6,7 @@
 namespace applet {
 
 /**
- * @brief Where WebServer sends requests that belong to an applet.
+ * @brief Where the http applet sends requests that belong to another applet.
  *
  * Implemented by the loader over the running applets. Kept as an interface so the
  * host tests can stand in for the applets without loading any image.

@@ -11,7 +11,7 @@ project(hello_stm32f4 LANGUAGES C CXX ASM)
 # Everything below cross-compiles for the board. The two firmware images keep
 # fully separate source trees - src-bare/ for the bare-metal demo and src-rtos/
 # for the RTOS demo - so no source file is compiled into both. The hardware-free
-# sources in src-rtos/ (esp-at/esp_at.*, web/web_router.*, web/web_server.*,
+# sources in src-rtos/ (esp-at/esp_at.*, web/web_router.*,
 # utils/rx_ring.h, utils/dma_rx_ring.h) are also built for the host as unit
 # tests: tests/CMakeLists.txt is a separate project with its own presets.
 
@@ -107,7 +107,7 @@ configure_fw_target(hello_stm32f4)
 #   pr0 tick-500ms - OS::sleep(500), signals the heartbeat process
 #   pr1 heartbeat  - BlinkService on PD12, driven by the tick event
 #   pr2 esp-driver - EspAtDriver, the only owner of USART3 (esp-at/esp_at_driver.*)
-#   pr3 http       - WebServer (src-rtos/web) over EspAtHttpTransport
+#   pr3 http       - opens EspAtHttpTransport, then runs the http applet (src-applet/http)
 #   pr4 iot        - IoT client (MQTT or CoAP/DTLS) over the same driver
 #   Layers: driver/uart.* + driver/pin.h (registers), esp-at/esp_uart.* (USART3),
 #   esp-at/esp_at.* (hardware-free AT codec), web/web_router.* (hardware-free routing),
@@ -157,9 +157,6 @@ add_executable(hello_rtos
   src-rtos/log.cpp
   src-rtos/service/led_service.cpp
   src-rtos/service/blink_service.cpp
-  src-rtos/web/web_server.cpp
-  src-rtos/web/web_router.cpp
-  src-rtos/web/assets/not_found_page.cpp
   ${SCMRTOS_DIR}/core/os_kernel.cpp
   ${SCMRTOS_DIR}/core/os_services.cpp
   ${SCMRTOS_DIR}/core/usrlib.cpp
@@ -169,14 +166,21 @@ add_executable(hello_rtos
 configure_fw_target(hello_rtos)
 
 #------------------------------------------------------------------------------
-# Applets: separate programs that run from the SRAM slots at the top of SRAM
-# (ld/STM32F407VE.ld, APPLET_RAM). They are not linked into hello_rtos. Each one is
-# built by tools/build_applet.py into build/apps/<name>.app, which tools/publish_apps.py
-# stores on the on-board flash under /flash/apps/. Target: `applets`.
+# Applets: relocatable programs that the firmware loads into applet RAM (the top of SRAM,
+# ld/STM32F407VE.ld APPLET_RAM). They are not linked into hello_rtos. Every
+# src-applet/<name>/<name>_applet.cpp is one applet; tools/build_applet.py builds each into
+# build/apps/<name>.app, and tools/publish_apps.py stores them on the on-board flash under
+# /flash/apps/. Target: `applets`.
 #------------------------------------------------------------------------------
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(APPLET_IMAGE_DIR ${CMAKE_BINARY_DIR}/apps)
-set(APPLET_IMAGES ${APPLET_IMAGE_DIR}/site.app ${APPLET_IMAGE_DIR}/store.app)
+file(GLOB APPLET_MAIN_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src-applet/*/*_applet.cpp)
+set(APPLET_IMAGES "")
+foreach(_applet_src ${APPLET_MAIN_SOURCES})
+  get_filename_component(_applet_dir ${_applet_src} DIRECTORY)
+  get_filename_component(_applet_name ${_applet_dir} NAME)
+  list(APPEND APPLET_IMAGES ${APPLET_IMAGE_DIR}/${_applet_name}.app)
+endforeach()
 file(GLOB_RECURSE APPLET_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src-applet/*)
 add_custom_command(
   OUTPUT ${APPLET_IMAGES}
@@ -190,11 +194,12 @@ add_custom_command(
 )
 add_custom_target(applets DEPENDS ${APPLET_IMAGES})
 
-# The firmware carries a copy of store.app (applet/builtin_apps.S): the bootstrap that
-# lets a blank board receive images over HTTP. It is built before hello_rtos links.
+# The firmware carries copies of http.app and store.app (applet/builtin_apps.S): the
+# bootstrap that lets a blank board serve HTTP and receive images. Both are built before
+# hello_rtos links.
 set_source_files_properties(src-rtos/applet/builtin_apps.S PROPERTIES
-  COMPILE_DEFINITIONS "BUILTIN_STORE_APP=\"${APPLET_IMAGE_DIR}/store.app\""
-  OBJECT_DEPENDS "${APPLET_IMAGE_DIR}/store.app"
+  COMPILE_DEFINITIONS "BUILTIN_STORE_APP=\"${APPLET_IMAGE_DIR}/store.app\";BUILTIN_HTTP_APP=\"${APPLET_IMAGE_DIR}/http.app\""
+  OBJECT_DEPENDS "${APPLET_IMAGE_DIR}/store.app;${APPLET_IMAGE_DIR}/http.app"
 )
 target_sources(hello_rtos PRIVATE src-rtos/applet/builtin_apps.S)
 add_dependencies(hello_rtos applets)
@@ -247,6 +252,12 @@ target_include_directories(hello_rtos PRIVATE ${LFS_DIR})
 target_compile_definitions(hello_rtos PRIVATE
   LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
+
+# cJSON 1.7.18 (third_party/cjson, MIT)
+set(CJSON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cjson)
+target_sources(hello_rtos PRIVATE ${CJSON_DIR}/cJSON.c)
+target_include_directories(hello_rtos PRIVATE ${CJSON_DIR})
+set_source_files_properties(${CJSON_DIR}/cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
 target_include_directories(hello_rtos PRIVATE

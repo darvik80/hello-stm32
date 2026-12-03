@@ -1,18 +1,18 @@
 /*
- * Applet image layout. tools/build_applet.py fills in the two placeholders:
- *   @BASE@  SRAM address of the slot (src-rtos/applet/applet_loader.cpp)
- *   @SIZE@  bytes of the slot
+ * Applet image layout. The image is relocatable: it is linked at address 0 and the
+ * core places it at any free block of applet RAM (src-rtos/applet/applet_arena.h).
+ * tools/build_applet.py fills in the placeholder:
+ *   @SIZE@  largest image the linker accepts, in bytes (the whole applet RAM)
  *
- * The core copies the stored bytes to @BASE@ and clears the rest up to
- * __applet_bss_end. The entry table (.applet_info) comes first so the core finds it
- * at the slot base.
+ * The entry table (.applet_info) comes first, so the core finds it at the block base.
+ * The core clears the bytes from the end of .data to __applet_bss_end.
  */
 
 ENTRY(applet_info)
 
 MEMORY
 {
-    APPLET (rwx) : ORIGIN = @BASE@, LENGTH = @SIZE@
+    APPLET (rwx) : ORIGIN = 0x0, LENGTH = @SIZE@
 }
 
 SECTIONS

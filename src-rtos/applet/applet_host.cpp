@@ -1,5 +1,7 @@
 #include "applet/applet_host.h"
 
+#include <cstring>
+
 #include "applet/applet_abi.h"
 #include "log.h"
 #include "storage/card_fs.h"
@@ -11,8 +13,12 @@
 
 namespace {
 
-WebTransport* s_transport = nullptr;
-OS::TMutex    g_volume_mutex;
+WebTransport*      s_transport = nullptr;
+Led*               s_led = nullptr;
+applet::Dispatch*  s_dispatch = nullptr;
+char               s_ssid[40] = "";
+char               s_ip[40] = "";
+OS::TMutex         g_volume_mutex;
 
 /**
  * True while an applet holds a file open on the on-board flash. The flash volume
@@ -144,6 +150,66 @@ int h_format(AppletVolume vol)
     return ok ? 1 : 0;
 }
 
+// ---- requests -----------------------------------------------------------------
+
+/// Filled by h_receive(). Only the HTTP process receives, so one static copy is enough.
+RequestInfo s_info;
+
+/// Copy a NUL-terminated string into a field of @p cap bytes, truncating it.
+void copy_field(char* dst, size_t cap, const char* src) noexcept
+{
+    std::strncpy(dst, src, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
+int h_receive(int* conn, char* path, uint32_t path_cap, AppletRequestInfo* out)
+{
+    if (!s_transport || !conn || !path || !out || path_cap == 0 || path_cap > 0xFFFFu)
+        return 0;
+    int id = 0;
+    if (!s_transport->receive(id, path, static_cast<uint16_t>(path_cap), &s_info))
+        return 0;
+    *conn = id;
+    copy_field(out->method, sizeof out->method, s_info.method);
+    copy_field(out->forwarded_host, sizeof out->forwarded_host, s_info.forwarded_host);
+    copy_field(out->real_ip, sizeof out->real_ip, s_info.real_ip);
+    copy_field(out->upload_token, sizeof out->upload_token, s_info.upload_token);
+    out->content_length = s_info.content_length;
+    out->body_accepted  = s_info.body_accepted ? 1 : 0;
+    return 1;
+}
+
+int h_led_get()
+{
+    return (s_led && s_led->on()) ? 1 : 0;
+}
+
+void h_led_set(int on)
+{
+    if (s_led) s_led->set(on != 0);
+}
+
+uint32_t h_link_speed()
+{
+    return s_transport ? s_transport->link_speed() : 0u;
+}
+
+const char* h_ssid()
+{
+    return s_ssid;
+}
+
+const char* h_ip()
+{
+    return s_ip;
+}
+
+int h_dispatch(const AppletRequest* req)
+{
+    if (!s_dispatch || !req) return 0;
+    return s_dispatch->dispatch(*req) ? 1 : 0;
+}
+
 // ---- misc ---------------------------------------------------------------------
 
 void h_log(const char* msg)
@@ -172,15 +238,30 @@ const AppletHost kHost = {
     h_format,
     h_log,
     h_now_ms,
+    h_receive,
+    h_led_get,
+    h_led_set,
+    h_link_speed,
+    h_ssid,
+    h_ip,
+    h_dispatch,
 };
 
 } // namespace
 
 namespace applet_host {
 
-void bind(WebTransport& transport) noexcept
+void bind(WebTransport& transport, Led& led, applet::Dispatch& dispatch) noexcept
 {
     s_transport = &transport;
+    s_led       = &led;
+    s_dispatch  = &dispatch;
+}
+
+void set_station(const char* ssid, const char* ip) noexcept
+{
+    copy_field(s_ssid, sizeof s_ssid, ssid ? ssid : "");
+    copy_field(s_ip, sizeof s_ip, ip ? ip : "");
 }
 
 const AppletHost* api() noexcept

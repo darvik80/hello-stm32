@@ -77,6 +77,34 @@ struct State {
     // Device log lines.
     char logs[8][160] = {};
     int  log_count = 0;
+
+    // Web server side: inbound requests, indicator, link and the applet dispatcher.
+    struct Inbound {
+        const char*       path = "";
+        int               conn = 0;
+        AppletRequestInfo info{};
+    };
+    Inbound  inbound[8] = {};
+    int      inbound_count = 0;
+    int      inbound_pos   = 0;
+    bool     led_on    = false;
+    int      led_sets  = 0;
+    uint32_t speed     = 460800;
+    const char* ssid_text = "";
+    const char* ip_text   = "192.168.1.21";
+    int      dispatch_calls   = 0;
+    bool     dispatch_answers = false;   ///< Whether the dispatcher's applets answer what they are offered.
+    struct Offer {
+        int      conn = -1;
+        char     method[8] = {};
+        char     path[64] = {};
+        char     token[64] = {};
+        char     forwarded_host[64] = {};
+        char     real_ip[64] = {};
+        uint32_t content_length = 0;
+        int      body_accepted = 0;
+    };
+    Offer offer{};              ///< The last request the dispatcher was offered.
 };
 
 inline State s;
@@ -245,6 +273,60 @@ inline uint32_t h_now_ms()
     return 0;
 }
 
+inline int h_receive(int* conn, char* path, uint32_t cap, AppletRequestInfo* info)
+{
+    if (s.inbound_pos >= s.inbound_count) return 0;
+    const State::Inbound& in = s.inbound[s.inbound_pos++];
+    *conn = in.conn;
+    std::strncpy(path, in.path, cap - 1);
+    path[cap - 1] = '\0';
+    *info = in.info;
+    return 1;
+}
+
+inline int h_led_get()
+{
+    return s.led_on ? 1 : 0;
+}
+
+inline void h_led_set(int on)
+{
+    s.led_on = on != 0;
+    ++s.led_sets;
+}
+
+inline uint32_t h_link_speed()
+{
+    return s.speed;
+}
+
+inline const char* h_ssid()
+{
+    return s.ssid_text;
+}
+
+inline const char* h_ip()
+{
+    return s.ip_text;
+}
+
+/// Records the request, then answers it as a site-like applet would, when asked to.
+inline int h_dispatch(const AppletRequest* req)
+{
+    ++s.dispatch_calls;
+    s.offer.conn = req->conn_id;
+    std::strncpy(s.offer.method, req->method, sizeof s.offer.method - 1);
+    std::strncpy(s.offer.path, req->path, sizeof s.offer.path - 1);
+    std::strncpy(s.offer.token, req->upload_token, sizeof s.offer.token - 1);
+    std::strncpy(s.offer.forwarded_host, req->forwarded_host, sizeof s.offer.forwarded_host - 1);
+    std::strncpy(s.offer.real_ip, req->real_ip, sizeof s.offer.real_ip - 1);
+    s.offer.content_length = req->content_length;
+    s.offer.body_accepted  = req->body_accepted;
+    if (!s.dispatch_answers) return 0;
+    h_respond(req->conn_id, "200 OK", "text/plain; charset=utf-8", nullptr, "applet", 6);
+    return 1;
+}
+
 /// The table the core would pass to the applet. The token field follows the fake state.
 inline const AppletHost* host()
 {
@@ -264,6 +346,13 @@ inline const AppletHost* host()
     h.format        = h_format;
     h.log           = h_log;
     h.now_ms        = h_now_ms;
+    h.receive       = h_receive;
+    h.led_get       = h_led_get;
+    h.led_set       = h_led_set;
+    h.link_speed    = h_link_speed;
+    h.ssid          = h_ssid;
+    h.ip            = h_ip;
+    h.dispatch      = h_dispatch;
     return &h;
 }
 
