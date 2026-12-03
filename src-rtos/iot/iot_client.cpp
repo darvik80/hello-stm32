@@ -189,6 +189,31 @@ MqttStatus IotClient::request_attributes(bool reported_all, bool desired_all, Mq
     return publish_raw(etl::string_view(t.data(), t.size()), w.view(), qos);
 }
 
+MqttStatus IotClient::request_ntp(int64_t device_send_time_ms,
+                                  etl::string<16>* out_req_id,
+                                  Mqtt5Qos qos)
+{
+    etl::string<12> req_id;
+    const uint32_t id = next_req_id_++;
+    if (next_req_id_ == 0) next_req_id_ = 1;
+    format_u32(id, req_id);
+
+    if (out_req_id) {
+        out_req_id->assign(req_id.data(), req_id.size());
+    }
+
+    char buf[96];
+    JsonWriter w(buf, sizeof buf);
+    w.begin_object();
+    w.kv_str("id", etl::string_view(req_id.data(), req_id.size()));
+    w.kv_int("deviceSendTime", device_send_time_ms);
+    w.end_object();
+    if (!w.ok()) return MqttStatus::PacketTooLarge;
+
+    const TopicBuf t = topics_.ntp_request();
+    return publish_raw(etl::string_view(t.data(), t.size()), w.view(), qos);
+}
+
 MqttStatus IotClient::respond_rpc(etl::string_view request_id,
                                   int code,
                                   etl::string_view message,
@@ -258,6 +283,18 @@ void IotClient::on_mqtt_publish(const Mqtt5Publish& msg)
             etl::string_view id;
             extract_id(payload, id);
             on_attr_response_(id, payload);
+        }
+        return;
+    }
+
+    if (IotTopics::is_ntp_response(msg.topic)) {
+        if (on_ntp_response_.is_valid()) {
+            NtpResponse res{};
+            extract_id(payload, res.request_id);
+            json_get_int(payload, "deviceSendTime", res.device_send_time);
+            json_get_int(payload, "serverRecvTime", res.server_recv_time);
+            json_get_int(payload, "serverSendTime", res.server_send_time);
+            on_ntp_response_(res);
         }
         return;
     }

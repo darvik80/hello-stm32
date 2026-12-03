@@ -37,8 +37,9 @@ public:
     void push(uint32_t ts_ms, LogLevel level, const char* module, const char* message) noexcept;
 
     /// Format up to one batch from the ring and publish via iot.publish_logs().
+    /// When @p epoch_offset_ms is non-zero (from NTP), it is added to each entry's ts.
     /// Returns number of records sent (0 if disabled, disconnected, empty, or send failed).
-    uint8_t flush(IotClient& iot);
+    uint8_t flush(IotClient& iot, int64_t epoch_offset_ms = 0);
 
     uint8_t pending() const noexcept;
     uint32_t dropped() const noexcept { return dropped_; }

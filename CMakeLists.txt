@@ -142,6 +142,7 @@ add_executable(hello_rtos
   src-rtos/iot/iot_device_info.cpp
   src-rtos/iot/iot_log_sink.cpp
   src-rtos/iot/iot_metrics.cpp
+  src-rtos/iot/iot_ntp.cpp
   src-rtos/log.cpp
   src-rtos/service/led_service.cpp
   src-rtos/service/blink_service.cpp

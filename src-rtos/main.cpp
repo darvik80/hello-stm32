@@ -33,6 +33,7 @@
 #include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
+#include "iot/iot_ntp.h"
 #include "log.h"
 #include "mqtt/mqtt_client.h"
 #include "service/blink_service.h"
@@ -311,6 +312,7 @@ WebServer                  g_web_server(g_web_transport, g_led_web);
 MqttClient                 g_mqtt_client(g_mqtt_stream, rtos_now_ms);
 cogitor::iot::IotClient    g_iot_client(g_mqtt_client, cogitor::iot::make_iot_config());
 cogitor::iot::IotMetrics   g_iot_metrics(10000u);
+cogitor::iot::IotNtp       g_iot_ntp(600000u);
 cogitor::iot::IotLogSink   g_iot_log_sink(false, log_sink_lock, log_sink_unlock);
 
 namespace {
@@ -336,6 +338,16 @@ void report_log_config()
     w.end_object();
     if (w.ok()) {
         g_iot_client.publish_attributes(w.view());
+    }
+}
+
+void on_ntp_response(const cogitor::iot::NtpResponse& res)
+{
+    const uint32_t now = rtos_now_ms();
+    if (g_iot_ntp.on_response(res, now)) {
+        const long long epoch_s = static_cast<long long>(g_iot_ntp.epoch_ms(now) / 1000);
+        LOG_INFO("iot", "NTP synced: rtt=%ld ms, epoch=%lld s",
+                 static_cast<long>(g_iot_ntp.last_rtt_ms()), epoch_s);
     }
 }
 
@@ -425,6 +437,8 @@ namespace OS {
             cogitor::iot::AttributeUpdateCallback::create<on_attr_update>());
         g_iot_client.set_attribute_response_callback(
             cogitor::iot::AttributeResponseCallback::create<on_attr_response>());
+        g_iot_client.set_ntp_response_callback(
+            cogitor::iot::NtpResponseCallback::create<on_ntp_response>());
 
         // The MQTT stream needs the WiFi link; the driver flags it once bring-up is done.
         while (!g_esp_driver.ready())
@@ -459,6 +473,8 @@ namespace OS {
                         cogitor::iot::publish_device_info_and_request_desired(
                             g_iot_client, kDeviceInfo);
                         report_log_config();
+                        g_iot_ntp.reset();
+                        g_iot_ntp.request_now(g_iot_client, rtos_now_ms());
                         g_iot_metrics.reset(rtos_now_ms());
                     }
                     else
@@ -483,7 +499,9 @@ namespace OS {
                         g_report_cfg_pending = false;
                         report_log_config();
                     }
-                    g_iot_log_sink.flush(g_iot_client);
+                    g_iot_ntp.maybe_resync(g_iot_client, now);
+                    g_iot_log_sink.flush(g_iot_client,
+                                         g_iot_ntp.synced() ? g_iot_ntp.offset_ms() : 0);
 
                     // The ISR watermark scan walks the whole painted area: once per second is plenty.
                     static uint32_t s_last_ram_scan_ms = 0;

@@ -57,6 +57,7 @@ add_executable(host_tests
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_device_info.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_log_sink.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_metrics.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_ntp.cpp
 )
 
 target_include_directories(host_tests PRIVATE

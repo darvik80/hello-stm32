@@ -36,9 +36,17 @@ struct IotConfig {
     uint16_t         keep_alive_s = 60;
 };
 
+struct NtpResponse {
+    etl::string_view request_id;
+    int64_t          device_send_time = 0;
+    int64_t          server_recv_time = 0;
+    int64_t          server_send_time = 0;
+};
+
 using AttributeUpdateCallback   = etl::delegate<void(etl::string_view payload_json)>;
 using AttributeResponseCallback = etl::delegate<void(etl::string_view request_id,
                                                      etl::string_view payload_json)>;
+using NtpResponseCallback       = etl::delegate<void(const NtpResponse&)>;
 
 /**
  * @brief Cogitor IoT Platform device client (protocol v1) over MqttClient.
@@ -78,6 +86,11 @@ public:
                                   bool desired_all,
                                   Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
 
+    /// Send an NTP time-sync request on `v1/me/n/req` (or full equivalent).
+    MqttStatus request_ntp(int64_t device_send_time_ms,
+                           etl::string<16>* out_req_id = nullptr,
+                           Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
+
     /// Send an RPC response on `v1/me/r/res` (or full equivalent).
     MqttStatus respond_rpc(etl::string_view request_id,
                            int code,
@@ -91,6 +104,7 @@ public:
 
     void set_attribute_update_callback(AttributeUpdateCallback cb) noexcept { on_attr_update_ = cb; }
     void set_attribute_response_callback(AttributeResponseCallback cb) noexcept { on_attr_response_ = cb; }
+    void set_ntp_response_callback(NtpResponseCallback cb) noexcept { on_ntp_response_ = cb; }
 
     const IotTopics& topics() const noexcept { return topics_; }
 
@@ -114,6 +128,7 @@ private:
     uint32_t                  next_req_id_ = 1;
     AttributeUpdateCallback   on_attr_update_;
     AttributeResponseCallback on_attr_response_;
+    NtpResponseCallback       on_ntp_response_;
 };
 
 } // namespace cogitor::iot

@@ -121,6 +121,11 @@ public:
         return pick(short_topic::kLogs, full_suffix::kLogs);
     }
 
+    TopicBuf ntp_request() const noexcept
+    {
+        return pick(short_topic::kNtpRequest, full_suffix::kNtpRequest);
+    }
+
     TopicBuf downstream_subscribe() const noexcept
     {
         if (style_ == TopicStyle::Short) {

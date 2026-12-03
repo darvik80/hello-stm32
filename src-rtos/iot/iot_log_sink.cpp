@@ -67,7 +67,7 @@ uint8_t IotLogSink::pending() const noexcept
     return n;
 }
 
-uint8_t IotLogSink::flush(IotClient& iot)
+uint8_t IotLogSink::flush(IotClient& iot, int64_t epoch_offset_ms)
 {
     if (!enabled_ || publishing_ || !iot.connected()) return 0;
 
@@ -84,7 +84,7 @@ uint8_t IotLogSink::flush(IotClient& iot)
         if (!pop(e)) break;
 
         w.begin_object();
-        w.kv_int("ts", static_cast<int64_t>(e.ts_ms));
+        w.kv_int("ts", static_cast<int64_t>(e.ts_ms) + epoch_offset_ms);
         w.kv_str("level", etl::string_view(Log::level_name(e.level)));
         w.kv_str("module", etl::string_view(e.module));
         w.kv_str("message", etl::string_view(e.message));

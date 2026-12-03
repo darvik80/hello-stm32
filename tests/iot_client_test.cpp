@@ -18,6 +18,7 @@
 #include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
+#include "iot/iot_ntp.h"
 #include "iot/iot_rpc.h"
 #include "iot/iot_topics.h"
 #include "mqtt/mqtt_codec.h"
@@ -480,6 +481,42 @@ TEST_CASE("IotLogSink is disabled by default and batches JSON array to v1/me/l w
     CHECK(f.stream.out_contains("v1/me/l", base));
     CHECK(f.stream.out_contains(R"({"ts":1234,"level":"INFO","module":"iot","message":"connected"})", base));
     CHECK(f.stream.out_contains(R"({"ts":1500,"level":"WARN","module":"http","message":"send failed"})", base));
+}
+
+TEST_CASE("IotNtp sends v1/me/n/req, parses v1/me/n/res and computes epoch offset") {
+    IotFixture f;
+    f.connect_ok();
+
+    IotNtp ntp(600000u);
+    CHECK_FALSE(ntp.synced());
+
+    struct Ctx { IotNtp* ntp; uint32_t recv_ms; bool ok = false; } ctx{&ntp, 1100u, false};
+    static Ctx* s_ctx = nullptr;
+    s_ctx = &ctx;
+    struct Cb {
+        static void on_ntp(const NtpResponse& res) {
+            s_ctx->ok = s_ctx->ntp->on_response(res, s_ctx->recv_ms);
+        }
+    };
+    f.iot.set_ntp_response_callback(NtpResponseCallback::create<Cb::on_ntp>());
+
+    const size_t base = f.stream.out.size();
+    f.stream.push(Bytes{0x40, 0x02, 0x00, 0x02});   // PUBACK for packet id 2
+    CHECK(ntp.request_now(f.iot, 1000u) == MqttStatus::Ok);
+    CHECK(f.stream.out_contains("v1/me/n/req", base));
+    CHECK(f.stream.out_contains(R"("deviceSendTime":1000)", base));
+
+    // Server responds with id="1", RTT = 1100 - 1000 = 100 ms, serverSendTime = 1796270000000.
+    // Expected server_now = 1796270000050, offset = 1796270000050 - 1100 = 1796269998950.
+    f.stream.push_publish(
+        "v1/me/n/res",
+        R"({"id":"1","deviceSendTime":1000,"serverRecvTime":1796269999990,"serverSendTime":1796270000000})");
+    CHECK(f.pump() == MqttStatus::Ok);
+    CHECK(ctx.ok);
+    CHECK(ntp.synced());
+    CHECK(ntp.last_rtt_ms() == 100);
+    CHECK(ntp.offset_ms() == 1796269998950LL);
+    CHECK(ntp.epoch_ms(2000u) == 1796270000950LL);
 }
 
 } // TEST_SUITE
