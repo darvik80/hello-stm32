@@ -256,7 +256,7 @@ TEST_CASE("the served path is logged with its outcome")
 
     REQUIRE(server.serve_once("192.168.1.21"));
     CHECK(log_stub::count() == 1);
-    CHECK(std::strcmp(log_stub::last(), "[esp ] GET /cat -> served\r\n") == 0);
+    CHECK(std::strstr(log_stub::last(), "GET /cat -> served") != nullptr);
 }
 
 TEST_CASE("a transport that cannot send is reported, not hidden")

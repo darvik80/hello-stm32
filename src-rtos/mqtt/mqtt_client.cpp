@@ -137,11 +137,8 @@ MqttStatus MqttClient::await(uint32_t timeout_ms)
         if (!open_)        return MqttStatus::ConnectionLost;
         const uint32_t elapsed = now() - start;
         if (elapsed >= timeout_ms) return MqttStatus::Timeout;
-        const uint32_t left  = timeout_ms - elapsed;
-        const uint32_t slice = (left < kMqttIdleSliceMs) ? left : kMqttIdleSliceMs;
-        const MqttStatus st = pump(slice);
+        const MqttStatus st = pump(timeout_ms - elapsed);
         if (st != MqttStatus::Ok) return st;
-        if (on_idle_ && !pending_.done && open_) on_idle_();
     }
 }
 

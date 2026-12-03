@@ -342,23 +342,6 @@ TEST_CASE("unacknowledged QoS 1 is retransmitted once with DUP, then the link is
        == Bytes(out.begin() + static_cast<long>(len) + 1, out.end()));
 }
 
-TEST_CASE("the idle callback runs in short slices while a PUBACK is awaited") {
-    Fixture f;
-    f.connect();
-    static int idle_calls = 0;
-    idle_calls = 0;
-    f.client.set_idle_callback([] { ++idle_calls; });
-
-    Mqtt5Publish m;
-    m.topic = etl::string_view("t");
-    m.qos   = Mqtt5Qos::AtLeastOnce;
-    const Mqtt5PublishResult r = f.client.publish(m);
-    CHECK(r.status == MqttStatus::Timeout);
-    // 2 x 5000 ms of waiting in slices of at most kMqttIdleSliceMs (20 ms).
-    CHECK(idle_calls >= 2 * 5000 / static_cast<int>(kMqttIdleSliceMs) - 2);
-    f.client.set_idle_callback(nullptr);
-}
-
 TEST_CASE("a PUBACK that arrives after the retransmission still completes the publish") {
     Fixture f;
     f.connect();

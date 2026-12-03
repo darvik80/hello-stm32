@@ -35,8 +35,12 @@ namespace cogitor::iot {
 #ifndef IOT_TOPIC_SHORT_VALUE
 #define IOT_TOPIC_SHORT_VALUE 1
 #endif
+#ifndef IOT_LOG_UPLOAD_VALUE
+#define IOT_LOG_UPLOAD_VALUE 0
+#endif
 
-constexpr bool kIotUseTls = (IOT_TLS_VALUE != 0);
+constexpr bool kIotUseTls    = (IOT_TLS_VALUE != 0);
+constexpr bool kIotLogUpload = (IOT_LOG_UPLOAD_VALUE != 0);
 
 constexpr IotConfig make_iot_config() noexcept
 {

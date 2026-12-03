@@ -128,6 +128,7 @@ add_executable(hello_rtos
   src-rtos/driver/uart.cpp
   src-rtos/esp-at/esp_at.cpp
   src-rtos/esp-at/esp_at_bridge.cpp
+  src-rtos/esp-at/esp_at_driver.cpp
   src-rtos/esp-at/esp_at_ipd.cpp
   src-rtos/esp-at/esp_at_stream.cpp
   src-rtos/esp-at/esp_uart.cpp
@@ -138,6 +139,7 @@ add_executable(hello_rtos
   src-rtos/iot/iot_rpc.cpp
   src-rtos/iot/iot_client.cpp
   src-rtos/iot/iot_device_info.cpp
+  src-rtos/iot/iot_log_sink.cpp
   src-rtos/iot/iot_metrics.cpp
   src-rtos/log.cpp
   src-rtos/service/led_service.cpp
@@ -218,7 +220,7 @@ foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
   endif()
 endforeach()
 
-foreach(_var IOT_PORT IOT_TLS IOT_TOPIC_SHORT)
+foreach(_var IOT_PORT IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
   set(${_var} "" CACHE STRING "Cogitor IoT ${_var}")
   if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
     set(${_var} "$ENV{${_var}}")

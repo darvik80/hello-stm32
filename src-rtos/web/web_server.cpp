@@ -24,7 +24,11 @@ bool WebServer::serve_once(const char* ip)
         led_.set(WebRouter::apply(r.action, led_.on()));
 
     const bool served = transport_.respond(id, r.status, r.ctype, r.body, r.len);
-    Log::printf("[esp ] GET %s -> %s\r\n", path, served ? "served" : "send failed");
+    if (served) {
+        LOG_INFO("http", "GET %s -> served", path);
+    } else {
+        LOG_WARN("http", "GET %s -> send failed", path);
+    }
     return true;
 }
 
@@ -47,7 +51,7 @@ void WebServer::serve_loop(const char* ip)
             continue;
         }
 
-        Log::printf("[esp ] HTTP server on http://%s/ (port %d)\r\n", ip, port);
+        LOG_INFO("http", "HTTP server on http://%s/ (port %d)", ip, port);
         led_.set(false);
 
         serve_loop(ip);   // never returns on a live link

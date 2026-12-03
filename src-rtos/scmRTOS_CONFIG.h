@@ -25,10 +25,10 @@ typedef uint_fast32_t tick_count_t;
 
 //------------------------------------------------------------------------------
 //
-//    Number of user processes. This demo declares three (pr0, pr1, pr2).
+//    Number of user processes. This demo declares five (pr0 .. pr4).
 //    Must be less than 31.
 //
-#define  scmRTOS_PROCESS_COUNT                  3
+#define  scmRTOS_PROCESS_COUNT                  5
 
 //-----------------------------------------------------------------------------
 //
@@ -45,10 +45,10 @@ typedef uint_fast32_t tick_count_t;
 
 //-----------------------------------------------------------------------------
 //
-//    System Timer hook: not needed - the demo's periodic work is driven by
-//    OS::sleep() and by the USART3 receive interrupt, not by a SysTick divider.
+//    System Timer hook: samples OS::cur_proc_priority() every 1 ms to measure
+//    real CPU load (prIDLE vs active processes).
 //
-#define  scmRTOS_SYSTIMER_HOOK_ENABLE       0
+#define  scmRTOS_SYSTIMER_HOOK_ENABLE       1
 
 //-----------------------------------------------------------------------------
 //

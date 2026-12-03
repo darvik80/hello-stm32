@@ -11,10 +11,14 @@ namespace cogitor::iot {
 
 /// Snapshot of STM32 system metrics sent as Cogitor IoT telemetry.
 struct MetricsSnapshot {
-    uint32_t         uptime_s       = 0;
-    uint8_t          cpu_usage_pct  = 0;
-    uint32_t         free_ram_bytes = 0;
-    bool             wifi_connected = true;
+    uint32_t         uptime_s           = 0;
+    uint16_t         cpu_permille       = 0;   ///< CPU load in 1/1000 (0..1000); published as percent with 1 decimal
+    uint32_t         free_ram_bytes     = 0;
+    uint32_t         min_free_ram_bytes = 0;
+    uint32_t         total_ram_bytes    = 0;
+    uint32_t         flash_total_bytes  = 0;
+    uint32_t         flash_used_bytes   = 0;
+    bool             wifi_connected     = true;
     etl::string_view wifi_ip;
 };
 

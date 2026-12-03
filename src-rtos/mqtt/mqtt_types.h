@@ -47,9 +47,6 @@ constexpr uint8_t kMqttSubscribeMax = 4;
 
 /// Default time to wait for CONNACK, SUBACK, UNSUBACK or PUBACK.
 constexpr uint32_t kMqttAckTimeoutMs = 5000;
-/// Longest single wait on the link while an acknowledgement is pending. Between
-/// slices the idle callback runs, so other link users (the HTTP server) stay responsive.
-constexpr uint32_t kMqttIdleSliceMs = 20;
 
 /// Largest Remaining Length a variable byte integer can carry (MQTT 5.0 section 2.1.4).
 constexpr uint32_t kMqttMaxRemainingLength = 268435455u;

@@ -1,41 +1,22 @@
-# hello_rtos — WiFi-шлюз на STM32F407VET6 под scmRTOS
+# hello_rtos — IoT-шлюз на STM32F407VET6 под scmRTOS
 
-Прошивка `hello_rtos`: STM32F407VET6 (Cortex-M4F, 168 МГц) работает под
-**scmRTOS v5.2.0**, держит три процесса и превращает ESP32-C3 (прошивка
-**ESP-AT**) в WiFi-шлюз. На плате поднимается мини-HTTP-сервер на порту 80:
-веб-страница показывает SSID, IP и **текущую скорость линии STM32 ↔ ESP32-C3**,
-а кнопки на ней зажигают и гасят светодиод **D2** (PA1). Тот же процесс
-обслуживает JSON API, статику (картинки, favicon) и HTML-страницу 404.
+Прошивка `hello_rtos` работает на STM32F407VET6 (Cortex-M4F, 168 МГц) под
+**scmRTOS v5.2.0**. Связь с сетью обеспечивает ESP32-C3 с прошивкой **ESP-AT**,
+подключённый по USART3. Через этот канал одновременно работают:
 
-Всё в прошивке статическое: без `new`/`delete`, без контейнеров, без RTTI и
-исключений. Консоль — USART2 (PA2/PA3, 115200 8N1), отладка — ST-Link по SWD.
+* **HTTP-сервер** на порту 80 (соединения 0..3): статус-страница, JSON API и
+  управление светодиодом D2;
+* **MQTT 5.0-клиент** к платформе Cogitor IoT (протокол v1, соединение 4):
+  телеметрия, атрибуты, RPC, логи.
 
-## Что делает прошивка
+Прошивка не использует динамическую память, исключения и RTTI. Все буферы
+статические; для контейнеров и строк используется ETL (header-only, `third_party/etl`).
 
-* **pr0 `tick-500ms`** — раз в 500 мс будит процесс heartbeat через event flag.
-* **pr1 `heartbeat`** — по этому событию переключает PD12.
-* **pr2 `esp-at`** — поднимает AT-линию с ESP32-C3, входит в WiFi, открывает
-  TCP-сервер (`AT+CIPSERVER`) и обслуживает HTTP-запросы, управляя **D2** (PA1).
+Консоль: USART2 (PA2/PA3), 115200 8N1. Отладка: ST-Link по SWD.
 
-Плата — DevEBox STM32F4XX M (STM32F407VET6): пользовательский светодиод на ней
-один, **D2 на PA1**. PD12 (heartbeat) и PD15 (состояние AT-линии) — обычные
-контакты гребёнок, их мигания видны внешним светодиодом или логическим
-анализатором.
+## Аппаратная часть
 
-Подключение модуля и отладчика показано ниже, дальше — слои ПО, сборка,
-прошивка и тесты.
-
-## Архитектура подключений
-
-### STM32 ↔ ESP32-C3: USART3, четыре провода
-
-![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
-
-* Сигналы перекрёстные: PC10 (TX контроллера) → GPIO20 (RX модуля),
-  PC11 (RX контроллера) ← GPIO21 (TX модуля). AF7, без flow control.
-* Общий GND обязателен; питание модуля — с запасом (всплески WiFi до ~500 мА).
-* STM32 не управляет RST/BOOT модуля: связь только по UART, прошивка модуля —
-  заводская ESP-AT.
+### Выводы
 
 | Линия | Пин STM32 | Режим | Назначение |
 | --- | --- | --- | --- |
@@ -43,87 +24,113 @@
 | `USART3_RX` | PC11 | AF7, VeryHigh, pull-up | ответы, `+IPD`, `CONNECT` |
 | `USART2_TX` | PA2 | AF7 | консоль, 115200 8N1 |
 | `USART2_RX` | PA3 | AF7, pull-up | консоль (вход) |
-| D2 (web) | PA1 | выход, **sink** | управляется со страницы, активный низкий |
+| D2 (web) | PA1 | выход, sink | светодиод веб-сервера, активный низкий |
+| PD12 | PD12 | выход | heartbeat (мигает раз в 500 мс) |
 
-**Скорость линии.** Стартует на **115200**, после входа в WiFi поднимается
-через `AT+UART_CUR` до **460800**, затем до **921600** — с проверкой `AT` на
-каждом шаге. `AT+UART_CUR` не сохраняется в модуле: сброс питания возвращает
-115200, поэтому «застрять» на несовместимой скорости нельзя. На 921600 при
-APB1 = 42 МГц `BRR = 46` (погрешность ≈ −0.9 %, в пределах допуска USART).
-Текущее значение доступно как `EspUart::baud()` и уходит на страницу.
+Плата — DevEBox STM32F4XX M (STM32F407VET6). Пользовательский светодиод один —
+D2 на PA1.
+
+### STM32 ↔ ESP32-C3
+
+![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
+
+* Перекрёстное подключение: PC10 (TX) → GPIO20 (RX модуля), PC11 (RX) ← GPIO21 (TX модуля).
+* Общий GND обязателен. Питание модуля должно выдерживать всплески WiFi до ~500 мА.
+* Прошивка не управляет линиями RST и BOOT модуля: связь только по UART.
+* Поддерживается только WiFi 2.4 ГГц.
 
 ### ST-Link ↔ STM32: SWD
 
 ![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.svg)
 
-Минимум — GND, SWDIO (PA13), SWCLK (PA14); NRST помогает при «connect under
-reset», SWO (PB3) нужен только для trace. Прошивка и отладка работают без
-дополнительного питания от ST-Link, если плата уже запитана.
+Минимум — GND, SWDIO (PA13), SWCLK (PA14). NRST нужен для «connect under reset».
+SWO (PB3) используется только для trace.
 
-## Архитектура ПО
+## Программная архитектура
 
-Каждый слой знает только нижележащий. Приложение работает с `WebTransport`,
-адаптер ESP-AT — с `EspUart`, транспорт — с фасадом `Uart`, и только фасад
-трогает регистры.
+### Слои
 
-![hello_rtos: слоистая архитектура](docs/rtos-layers.svg)
+Каждый слой знает только нижележащий. Приложение работает с абстракциями
+(`WebTransport`, `ByteStream`), адаптеры — с ESP-AT, и только драйвер UART
+трогает регистры USART3.
 
 | Слой | Ключевые файлы | Отвечает за |
 | --- | --- | --- |
-| Приложение | `src-rtos/web/web_server.*` | bring-up и цикл «принять → ответить», единственный эффект — `Led` |
-| Маршрутизация | `src-rtos/web/web_router.*`, `web/assets/` | путь + состояние LED → HTML, JSON, `/ip`, картинки, 404 |
-| Шов транспорта | `src-rtos/web_transport.h` | `open()` / `receive()` / `respond()` / `link_speed()` |
-| Адаптер ESP-AT | `src-rtos/esp-at/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
-| Кодек AT | `src-rtos/esp-at/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
-| ByteStream поверх ESP-AT | `src-rtos/esp-at/esp_at_stream.*`, `esp_at_ipd.*` | бинарно-безопасный `+IPD`, `CIPSTART` TCP/SSL, `CIPSEND` с gather-записью для MQTT |
-| Транспорт | `src-rtos/esp-at/esp_uart.*`, `src-rtos/utils/` (`rx_ring.h`, `dma_rx_ring.h`) | USART3; на выбор прерывание на байт или DMA на пачку, SPSC-кольца 1024 / 2048 Б |
-| Драйверы | `src-rtos/driver/` (`uart.*`, `pin.h`) | фасад регистров USART, типизированные GPIO-линии |
-| BSP | `src-rtos/board/` (`startup.c`, `board.*`, `retarget.c`) | векторы и `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
-| CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, базовые типы Cortex-M4F |
+| Процессы | `src-rtos/main.cpp` | пять процессов scmRTOS, объекты синхронизации, подключение модулей, метрики CPU и RAM |
+| HTTP | `src-rtos/web/web_server.*`, `web/web_router.*`, `web/assets/` | цикл «принять → маршрут → ответ», маршруты, статические ассеты, 404 |
+| Шов транспорта | `src-rtos/web_transport.h`, `src-rtos/byte_stream.h` | интерфейсы `WebTransport` (HTTP) и `ByteStream` (MQTT) |
+| Адаптеры ESP-AT | `src-rtos/esp-at/esp_at_stream.*` | `EspAtHttpTransport` (HTTP) и `EspAtMqttStream` (MQTT) поверх драйвера |
+| Драйвер ESP-AT | `src-rtos/esp-at/esp_at_driver.*` | единственный владелец USART3: разбор потока, последовательность AT, очереди запросов |
+| Кодек AT | `src-rtos/esp-at/esp_at.*`, `esp_at_ipd.*` | сборка строк, классификация ответов, разбор `+IPD` (бинарно-безопасный) |
+| UART | `src-rtos/esp-at/esp_uart.*`, `src-rtos/utils/` | USART3, стратегия приёма (прерывание на байт или DMA), кольца 1 КБ и 2 КБ |
+| MQTT 5.0 | `src-rtos/mqtt/` | кодек пакетов, фрейм-ридер, клиент (`MqttClient`) поверх `ByteStream` |
+| IoT Cogitor | `src-rtos/iot/` | протокол v1: топики, JSON, RPC, устройство, метрики, отправка логов |
+| Логи | `src-rtos/log.*`, `src-rtos/iot/iot_log_sink.*` | уровни, модули, цвет, отправка в IoT |
+| Сервисы | `src-rtos/service/` | `LedService` (PD12, PA1), `BlinkService` |
+| Драйверы | `src-rtos/driver/` (`pin.h`, `uart.*`) | GPIO-линии и регистры USART |
+| BSP | `src-rtos/board/` | векторы, `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
+| CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, типы Cortex-M4F |
 
-`WebServer`, `WebRouter`, `EspAt`, `RxRing` и `DmaRxRing` не знают ни ОС, ни
-регистров — поэтому тот же код собирается и тестируется на хосте. `EspAtBridge`,
-`EspUart`, `Uart` и `Pin` работают с USART3, NVIC, DMA и BSRR и проверяются
-на плате.
+`WebServer`, `WebRouter`, `EspAt` (кодек), `MqttCodec`, `MqttClient`, `IotClient`,
+кольца и JSON не зависят от ОС и регистров. Поэтому они собираются и тестируются на хосте.
 
-### Процессы и синхронизация
-
-![Процессы, прерывания и синхронизация](docs/rtos-processes.svg)
+### Процессы
 
 | Процесс | Приоритет | Стек | Что делает |
 | --- | --- | --- | --- |
-| `TProcTick` (`pr0`) | высший | 256 Б | `OS::sleep(500)`, затем `tick_event.signal()` |
-| `TProcBlink` (`pr1`) | | 1024 Б | ждёт `tick_event`, `BlinkService` на PD12 |
-| `TProcEsp` (`pr2`) | низший | 4096 Б | `WebServer::run()`: ESP-AT, WiFi, HTTP на :80, LED D2 |
+| `TProcTick` `tick-500ms` | pr0 (высший) | 256 Б | `sleep(500)`, затем `tick_event.signal()` |
+| `TProcBlink` `heartbeat` | pr1 | 1024 Б | ждёт `tick_event`, переключает PD12 |
+| `TProcEsp` `esp-driver` | pr2 | 2048 Б | `EspAtDriver::run()`: единственный владелец USART3 |
+| `TProcHttp` `http` | pr3 | 3072 Б | `WebServer::run()`: bring-up HTTP и цикл запросов, соединения 0..3 |
+| `TProcIot` `iot` | pr4 | 4096 Б | ожидание линка, MQTT-подключение, `poll()`, метрики, логи |
 
-Механизмы ОС, которые задействованы:
+Все процессы событийные: ни один не ждёт занятым циклом. Ожидания делаются через
+`OS::sleep()`, `OS::TEventFlag::wait(timeout)` и `TMutex`.
 
-* **приоритеты и вытеснение** — три процесса, idle-процесс последний;
-* **`OS::sleep()`** — вместо busy-wait: паузы и таймауты AT;
-* **event flags** — `tick_event` (процесс → процесс, `signal()`),
-  `esp_rx_event` (ISR → процесс, `signal_isr()`);
-* **idle hook** — `OS::idle_process_user_hook()` уводит ядро в `__WFI()`;
-* **mutex** — `Log::printf()` сериализует консольный вывод между процессами.
+Объекты синхронизации:
 
-SysTick принадлежит ОС, поэтому в `src-rtos/board/board.cpp` нет `delay_ms()`:
-все ожидания — `OS::sleep()` и event flags. USART3 RX работает на приоритете
-NVIC 14 (выше SysTick и PendSV): в режиме прерываний каждый байт сразу
-попадает в кольцо, в режиме DMA кольцо наполняет контроллер, а прерывание
-по `IDLE` отмечает конец пачки. В обоих случаях `esp_rx_event.wait(1)` будит
-процесс на следующем тике.
+* `tick_event` — процесс `tick-500ms` → `heartbeat`;
+* `esp_rx_event` — ISR USART3 (`signal_isr()`) и клиенты драйвера → драйвер;
+* драйвер сигнализирует HTTP и MQTT через собственные event flags
+  (`http_ev_`, `mqtt_ev_`) и флаги готовности запросов;
+* `g_log_sink_mutex` — защищает ring-буфер отправки логов в IoT;
+* `Log` использует собственный `TMutex`, поэтому строки логов из разных процессов не смешиваются.
 
-Стратегию приёма выбирает одна константа `kEspRxStrategy` в
-`src-rtos/main.cpp`; обе реализации собраны в образ, и в консоли при старте
-печатается, какая из них активна. Байтовый путь даёт минимальную задержку
-на коротких ответах AT, DMA — одно прерывание на пачку вместо одного на
-байт; на 115200 разница не видна, на 460800 и выше DMA экономит заметную
-долю CPU.
+Idle-процесс переводит ядро в `__WFI()` через `OS::idle_process_user_hook()`.
+Прерывание USART3 настроено с приоритетом NVIC 14. SysTick принадлежит ОС; в проекте
+нет `delay_ms()`, все паузы идут через `OS::sleep()`.
 
-DMA касается только USART3 и процесса `esp-at`: такт `DMA1EN` включается
-внутри `EspUart::init()` лишь в DMA-ветке, а консоль USART2 в `board_init()`
-остаётся на `RxMode::Polled` — без приёмного прерывания и без потока.
+### Драйвер ESP-AT
 
-![Приём USART3 по DMA: поток, кольцо и флаг IDLE](docs/uart-rx-dma.svg)
+`EspAtDriver` выполняет всю работу с USART3 в процессе `esp-driver`:
+
+* **Запросы.** Клиенты (HTTP, MQTT, IoT) создают `Request` (`Bringup`, `MqttOpen`,
+  `Command`, `Send`) и ставят его в очередь (4 слота). Клиент ждёт на собственном
+  event flag и опрашивает `finished` с шагом 20 мс.
+* **Разбор потока.** Драйвер читает байты из `EspUart`, отдаёт их парсеру
+  `EspAtIpdParser` и выделяет строки, приглашение `>`, `CLOSED` и `+IPD`.
+  Входящие HTTP-запросы кладутся в очередь на 4 слота (`conn_id` и путь `GET`).
+  Данные MQTT буферизуются для процесса `iot`.
+* **Bring-up.** Шаги: `AT` (до 5 попыток) → `ATE0` → `AT+CWMODE` → `AT+CWJAP` →
+  `AT+CIFSR` (до 10 попыток, повтор раз в 1 с) → смена скорости → `AT+CIPMUX=1` →
+  `AT+CIPSERVER` на порту 80.
+* **Скорость линии.** Стартует на 115200. После WiFi драйвер переключает
+  скорость через `AT+UART_CUR` на 460800, затем на 921600, проверяя `AT` на каждом
+  шаге; при неудаче возвращает предыдущую скорость. `AT+UART_CUR` не сохраняется
+  в модуле, сброс питания возвращает 115200. Текущая скорость — `EspUart::baud()`.
+* **Передача данных.** `AT+CIPSEND=<id>,<len>` → приглашение `>` (таймаут 2 с) →
+  данные → `SEND OK` (таймаут 5 с). HTTP-ответ отправляется кусками по 1024 Б,
+  после него `AT+CIPCLOSE`.
+* **Соединения.** `0..3` — HTTP; `4` (`kMqttConnId`) — MQTT. Открытие MQTT:
+  `AT+CIPSTART` (с `AT+CIPSSLCCONF` и `AT+CIPSSLCSNI` при TLS). Ответ `ALREADY CONNECTED`
+  считается успешным.
+* **Ошибки.** Неуспешные команды логируются модулем `esp`. `CIPCLOSE` на уже
+  закрытом соединении — уровень DEBUG.
+
+Стратегия приёма выбирается константой `kEspRxStrategy` в `main.cpp` (сейчас `Dma`).
+В режиме DMA поток DMA1 Stream1 / Channel 4 пишет в `DmaRxRing` (2 КБ), а прерывание
+IDLE отмечает конец пачки. В режиме `Interrupt` каждый байт попадает в `RxRing` (1 КБ).
+Передача по USART3 опрашиваемая (polled), TX DMA не используется.
 
 ### Путь HTTP-запроса
 
@@ -132,110 +139,205 @@ sequenceDiagram
     autonumber
     participant B as Браузер
     participant E as ESP32-C3 · ESP-AT
-    participant A as EspAtBridge
-    participant S as WebServer
+    participant D as EspAtDriver (pr2)
+    participant S as WebServer (pr3)
     participant R as WebRouter
-    participant L as LedService
+    participant L as LedService (PA1)
 
     B->>E: GET /api/led/toggle HTTP/1.1
-    E-->>A: +IPD,id,len: GET /api/led/toggle HTTP/1.1
-    Note over A: EspAt::parse_ipd()<br/>EspAt::http_get_path()
-    A-->>S: receive() → conn_id, path
+    E-->>D: +IPD,id,len: GET /api/led/toggle HTTP/1.1
+    D-->>S: http_pop() → conn_id, path
     S->>R: dispatch(path, led, ssid, ip, link_speed())
-    R-->>S: Response{LedToggle, 200 OK, JSON}
-    S->>L: set(apply(action, now))
-    S->>A: respond(conn_id, "200 OK", body)
-    A->>E: AT+CIPSEND=id,len + данные (куски ≤ 1024 Б)
+    R-->>S: Response{200 OK, JSON}
+    S->>L: set(apply(action))
+    S->>D: respond(conn_id, ...)
+    D->>E: AT+CIPSEND=id,len + данные (куски ≤ 1024 Б)
     E-->>B: HTTP/1.1 200 OK + JSON
-
-    Note over E,A: +IPD, пришедший во время CIPSEND,<br/>кладётся в очередь (6 записей)
 ```
 
-Браузер открывает несколько соединений сразу (страница, `/cat`, `/api/status`,
-favicon), и запрос может прийти в момент, когда адаптер ждёт ответа на
-`AT+CIPSEND`. Такие `+IPD` не выбрасываются: адаптер складывает их в очередь, а
-сервер забирает после текущего ответа. Маршруты перечислены ниже.
+Браузер открывает несколько соединений одновременно. Если `+IPD` приходит во
+время `AT+CIPSEND`, он не теряется: драйвер ставит его в очередь и выдаёт сервером
+после текущего ответа.
 
-Маршруты:
+Маршруты HTTP:
 
 | Путь | Ответ |
 | --- | --- |
-| `GET /` | статус-страница (шаблон в FLASH, данные подтягивает JS) |
+| `GET /` | статус-страница (шаблон во FLASH, данные подтягивает JS) |
 | `GET /api/status` | JSON: `{"ssid":"…","ip":"…","uart":921600,"led":0}` |
-| `GET /api/led/on`, `/off`, `/toggle` | меняет D2 и возвращает новый статус |
+| `GET /api/led/on`, `/off`, `/toggle` | меняет D2 и возвращает новое состояние |
 | `GET /led/on`, `/off`, `/toggle` | то же, но отдаёт страницу |
 | `GET /ip` | IP станции текстом |
 | `GET /cat`, `/cat.jpg`, `/cat-broken`, `/favicon.ico`, `/favicon.png` | статика из FLASH |
-| любой другой | HTML-страница 404 |
+| любой другой путь | HTML-страница 404 |
 
-Скорость линии на странице (`UART · ESP32-C3`, от `115.2 kbit/s` до
-`921.6 kbit/s`) проходит путь `EspUart::baud()` → `WebTransport::link_speed()`
-→ поле `uart` в JSON → JS-форматтер `kbit/s`.
+### Путь MQTT и IoT
+
+Процесс `iot` ждёт, пока драйвер сообщит о готовности WiFi (`ready()`), затем:
+
+1. регистрирует RPC-методы, атрибуты и обработчики;
+2. подключается к брокеру (таймаут 15 с, повтор каждые 5 с при ошибке);
+3. публикует атрибуты устройства и запрашивает desired-атрибуты;
+4. в цикле вызывает `poll(200)`, отправляет накопленные логи и, раз в 10 с,
+   телеметрию.
+
+Параметры подключения (протокол v1):
+
+* `client_id` и логин — `{product_id}.{device_id}`, пароль — access token;
+* LWT: retained QoS 1 статус `v1/me/s` (offline);
+* подписка на `v1/me/#` (QoS 1) при `IOT_TOPIC_SHORT=1`; при `0` используется полный стиль
+  `iot/v1/{product}/{device}/up|down/...`;
+* keep-alive 60 с; TLS выключен по умолчанию (`IOT_TLS=0`).
+
+Клиент `MqttClient` работает с QoS 0 и QoS 1. QoS 2 закрывает соединение.
+Допускается одна неподтверждённая PUBLISH QoS 1 одновременно. Поддерживаются
+topic alias, keep-alive и повторная отправка PUBLISH с DUP. Драйвер MQTT не
+создаёт фоновых потоков: `poll()` вызывается из процесса `iot`.
+
+Что публикуется и принимается:
+
+| Направление | Топик (короткий стиль) | Содержимое |
+| --- | --- | --- |
+| uplink | `v1/me/a` | атрибуты устройства: version, model, app_name, vendor, protocol, chip |
+| uplink | `v1/me/a/req` | запрос reported/desired атрибутов при подключении |
+| uplink | `v1/me/t` | телеметрия метрик (см. таблицу ниже), раз в 10 с |
+| uplink | `v1/me/l` | пакет логов (JSON-массив), только при `IOT_LOG_UPLOAD=1` |
+| uplink | `v1/me/r/res` | ответ на RPC |
+| downlink | `v1/me/r/req` | RPC-запрос |
+| downlink | `v1/me/a/upd` | изменение desired-атрибутов (сейчас только логируется) |
+| downlink | `v1/me/a/res` | ответ на запрос атрибутов (сейчас только логируется) |
+
+#### RPC
+
+Методы, которые отдаёт прошивка (`rpc-list` возвращает их описания):
+
+| Метод | Параметры | Действие |
+| --- | --- | --- |
+| `rpc-list` | — | список методов с параметрами (встроенный) |
+| `reboot` | `delayMs` | перезапуск через `NVIC_SystemReset()` после задержки |
+| `led` | `action`: `on` \| `off` \| `toggle` \| `status` | управляет тем же светодиодом D2, что и веб-сервер; ответ `{"led":true|false}` |
+
+Неизвестный `action` возвращает код 400. Неизвестный метод — код 404.
+
+Продукт `Main` в платформе содержит метод `reboot` и метрики из таблицы ниже.
+Метод `led` существует только в прошивке устройства; в схеме продукта `Main` его нет.
+
+#### Телеметрия
+
+Публикуется раз в 10 с, когда IoT-клиент подключён.
+
+| Ключ | Значение |
+| --- | --- |
+| `uptimeSeconds` | время с момента старта, с |
+| `cpuUsagePercent` | загрузка CPU за последнюю секунду, с разрешением 0.1 % (например, `33.2`) |
+| `freeHeap` | свободная SRAM: неиспользованная область между кучей и стеком плюс запас стеков процессов, байт |
+| `minFreeHeap` | минимум `freeHeap` с момента старта, байт |
+| `totalDram` | общий объём SRAM (128 КБ), байт |
+| `storageTotalBytes` | объём флеша: 512 КиБ, константа по `ld/STM32F407VE.ld` |
+| `storageUsedBytes` | размер образа прошивки (`.text` + `.data`), байт |
+| `wifiConnected` | всегда `true`: телеметрия уходит только при подключённом MQTT |
+| `wifiIp` | IP станции |
+
+Загрузка CPU считается по busy-времени процессов: тик SysTick (1 мс) относится к
+busy, если текущий процесс не `prIDLE`. Время обработчиков прерываний в этом
+расчёте не учитывается.
+
+#### Логи
+
+Логи уходят в IoT только когда `IOT_LOG_UPLOAD=1` и уровень не ниже `Info`.
+`IotLogSink` хранит до 8 записей и формирует пакет до 440 Б: JSON-массив
+`{"ts","level","module","message"}`, отправляется QoS 0 на `v1/me/l`.
+Сообщения обрезаются до 96 символов, имя модуля — до 12.
+Пакет отправляется в каждой итерации цикла `iot` после успешного `poll()`.
+
+### Логирование
+
+Уровни: `Trace`, `Debug`, `Info`, `Warn`, `Crit`, `Off`. Макросы `LOG_TRACE`,
+`LOG_DEBUG`, `LOG_INFO`, `LOG_WARN`, `LOG_CRIT` принимают модуль и printf-формат.
+Минимальный уровень задаётся макросом `LOG_MIN_LEVEL` на этапе компиляции
+(по умолчанию `Trace`); цвет ANSI — `LOG_USE_COLOR` (по умолчанию включён).
+
+Формат строки:
+
+```text
+[  12.345] INFO  [iot  ] connected
+```
+
+Модули, которые используются в прошивке:
+
+| Модуль | Источник |
+| --- | --- |
+| `app` | старт системы, описание процессов, режим приёма USART3 |
+| `esp` | драйвер ESP-AT: bring-up, WiFi, скорость линии, ошибки команд |
+| `http` | веб-сервер: обслуженные запросы, ошибки отправки |
+| `iot` | MQTT/IoT: подключение, RPC, атрибуты, перезапуск |
+
+Для отладки логи идут в USART2 и (при `IOT_LOG_UPLOAD=1`) в платформу.
 
 ## Структура проекта
 
 ```text
 hello-stm32f4/
-├── CMakeLists.txt              # цели hello_rtos и hello_stm32f4
+├── CMakeLists.txt              # цели hello_rtos и hello_stm32f4, креды, flash_*-цели
 ├── CMakePresets.json           # stm32-debug / stm32-release (в git)
-├── CMakeUserPresets.json       # локальные пути и WiFi-креды (в .gitignore)
-├── cmake/arm-none-eabi.cmake   # toolchain-файл CMake
+├── CMakeUserPresets.json       # локальные пути, WiFi и IoT-креды (в .gitignore)
+├── cmake/arm-none-eabi.cmake   # toolchain-файл
 ├── ld/STM32F407VE.ld           # 512 КБ FLASH, 128 КБ RAM, 64 КБ CCM
 ├── cmsis/                      # CMSIS Core + stm32f4xx.h
+├── docs/                       # SVG-схемы, используемые в README
 ├── third_party/
-│   ├── scmrtos/                # vendored scmRTOS 5.2.0 + порт Cortex-M4F GCC
-│   └── doctest/doctest.h       # vendored doctest 2.4.11
-├── src-rtos/                   # исходники прошивки hello_rtos
-│   ├── board/                  # BSP: startup.c, board.*, retarget.c
-│   ├── driver/                 # pin.h, uart.h/.cpp — GPIO-линии и регистры USART
+│   ├── scmrtos/                # scmRTOS 5.2.0 + порт Cortex-M4F GCC
+│   ├── etl/                    # Embedded Template Library (header-only)
+│   └── doctest/doctest.h       # doctest для хост-тестов
+├── src-rtos/                   # прошивка hello_rtos
+│   ├── main.cpp                # процессы, объекты синхронизации, метрики, RPC led
+│   ├── board/                  # startup.c, board.*, retarget.c
+│   ├── driver/                 # pin.h, uart.* — GPIO и регистры USART
+│   ├── esp-at/                 # ESP-AT: драйвер, адаптеры, кодек, UART
+│   │   ├── esp_at_driver.*     # владелец USART3, очереди, последовательность AT
+│   │   ├── esp_at_stream.*     # EspAtHttpTransport, EspAtMqttStream
+│   │   ├── esp_at.*            # кодек строк AT и классификация ответов
+│   │   ├── esp_at_ipd.*        # разбор +IPD
+│   │   ├── esp_uart.*          # USART3, стратегия приёма
+│   │   └── esp_at_bridge.*     # альтернативный адаптер ESP-AT; main.cpp его не использует (см. «Ограничения»)
+│   ├── mqtt/                   # MQTT 5.0: кодек, фрейм-ридер, клиент, типы
+│   ├── iot/                    # Cogitor IoT: клиент, топики, JSON, RPC, метрики, логи
 │   ├── service/                # LedService, BlinkService
-│   ├── utils/                  # rx_ring.h, dma_rx_ring.h — SPSC-кольца приёма
-│   ├── web/                    # web_server.*, web_router.*
-│   │   └── assets/             # страницы и картинки как байтовые массивы во FLASH
-│   ├── esp-at/                 # всё, что говорит с ESP32-C3 по AT
-│   │   ├── esp_at.h/.cpp       # аппаратно-независимый кодек ESP-AT
-│   │   ├── esp_at_bridge.h/.cpp# WebTransport поверх ESP-AT
-│   │   ├── esp_at_ipd.h/.cpp   # бинарно-безопасный разбор +IPD
-│   │   ├── esp_at_stream.h/.cpp# ByteStream поверх ESP-AT (MQTT/TLS)
-│   │   └── esp_uart.h/.cpp     # USART3, выбор RX-стратегии
-│   ├── web_transport.h         # шов «канал связи»
-│   ├── service.h, led.h        # интерфейсы слоёв (заголовки в корне)
-│   ├── log.h/.cpp              # printf под общим мьютексом
-│   ├── main.cpp                # процессы и объекты синхронизации
+│   ├── utils/                  # rx_ring.h, dma_rx_ring.h
+│   ├── web/                    # web_server.*, web_router.*, assets/
+│   ├── log.*                   # логгер с уровнями и sink
+│   ├── web_transport.h, byte_stream.h, led.h, service.h   # интерфейсы слоёв
+│   ├── etl_profile.h           # профиль ETL для прошивки
 │   └── scmRTOS_*.h             # конфигурация ОС под проект
-├── src-bare/                   # отдельное дерево голой металлы: startup.c,
-│                               # board.*, retarget.c, pin.h, main.cpp
-├── tests/                      # отдельный CMake-проект хост-тестов
-│   └── os_shim/scmRTOS.h       # заглушка ядра для сборки нативным компилятором
-└── docs/                       # SVG-схемы, используемые в этом README
+├── src-bare/                   # отдельный bare-metal пример hello_stm32f4
+├── tests/                      # хост-тесты (отдельный CMake-проект)
+│   └── os_shim/scmRTOS.h       # заглушка ядра для сборки на хосте
 ```
 
-Правило раскладки: интерфейсные заголовки лежат в корне модуля
-(`web_transport.h`, `service.h`, `led.h`), реализации — в подпапках
-(`board/`, `driver/`, `web/`, `service/`, `utils/`), подключаются с префиксом папки
-(`board/board.h`, `driver/uart.h`, `utils/rx_ring.h`, `web/web_server.h`).
+Правило раскладки: интерфейсные заголовки лежат в корне модуля, реализации — в
+подпапках. Подключение идёт с префиксом папки, например `esp-at/esp_at_driver.h`,
+`iot/iot_client.h`, `utils/rx_ring.h`.
 
-## Сборка
+## Конфигурация сборки
 
-### Требования
+Все секреты передаются вне git: через `environment` в `CMakeUserPresets.json`,
+через `.env` (читает CLion) или через `-D`. Переменные CMake читают и кэш, и
+окружение; пустые значения оставляют заглушки в коде.
 
-* CLion 2024.2+ (понимает CMake Presets) или CMake ≥ 3.21;
-* Arm GNU Toolchain (`arm-none-eabi-gcc`), **Ninja** для консольной сборки;
-* для прошивки — OpenOCD (или STM32CubeProgrammer);
-* для хост-тестов — нативный C++17-компилятор (g++/clang++) и Ninja.
-
-Пути к тулчейну, OpenOCD и WiFi-кредам в проект **не зашиты** — они задаются
-локально через пресет-пользователя, `.env` или `-D`-аргументы.
-
-### Пресеты
-
-| Пресет | Build directory | Назначение |
+| Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
-| `stm32-debug` | `build/debug` | Debug, `-Og -g3`, цель `hello_rtos` |
-| `stm32-release` | `build/release` | Release, `-O2 -g` |
+| `WIFI_SSID`, `WIFI_PASS` | `YOUR_WIFI_SSID`, `YOUR_WIFI_PASSWORD` | точка доступа 2.4 ГГц |
+| `IOT_HOST` | пусто | адрес брокера; пусто — IoT-процесс не подключается |
+| `IOT_PORT` | 1883 | порт MQTT |
+| `IOT_PRODUCT`, `IOT_DEVICE` | пусто | идентификаторы продукта и устройства |
+| `IOT_TOKEN` | пусто | access token устройства |
+| `IOT_TLS` | 0 | `1` — TLS (ключи и CA в проект не входят) |
+| `IOT_TOPIC_SHORT` | 1 | `1` — короткий стиль топиков `v1/me/*`, `0` — полный |
+| `IOT_LOG_UPLOAD` | 0 | `1` — отправка логов в платформу |
+| `ARM_GNU_TOOLCHAIN_PATH` | — | каталог тулчейна с `bin/` |
+| `OPENOCD_PATH` | — | `openocd` или каталог с `bin/`; без него `flash_*`-цели не создаются |
 
-`CMakeUserPresets.json` (в `.gitignore`) наследует базовый пресет и подставляет
-окружение, ничего не коммитя:
+Пример `CMakeUserPresets.json` (файл в `.gitignore`):
 
 ```json
 {
@@ -248,86 +350,65 @@ hello-stm32f4/
         "ARM_GNU_TOOLCHAIN_PATH": "<каталог тулчейна с bin/>",
         "OPENOCD_PATH": "<openocd.exe или его каталог>",
         "WIFI_SSID": "<ssid>",
-        "WIFI_PASS": "<пароль>"
+        "WIFI_PASS": "<пароль>",
+        "IOT_HOST": "<брокер>",
+        "IOT_PORT": "1883",
+        "IOT_TLS": "0",
+        "IOT_PRODUCT": "<product_id>",
+        "IOT_DEVICE": "<device_id>",
+        "IOT_TOKEN": "<token>",
+        "IOT_TOPIC_SHORT": "1",
+        "IOT_LOG_UPLOAD": "0"
       }
     }
   ]
 }
 ```
 
-### В CLion
+Значения `IOT_*` и `WIFI_*` попадают в прошивку как строковые литералы и видны в
+бинарнике. Поэтому образ нельзя публиковать вместе с реальными кредами.
+
+## Сборка
+
+### Требования
+
+* CLion 2024.2+ (понимает CMake Presets) или CMake ≥ 3.21;
+* Arm GNU Toolchain (`arm-none-eabi-gcc`), Ninja;
+* OpenOCD или STM32CubeProgrammer для прошивки;
+* для хост-тестов — нативный C++17-компилятор (g++ или clang++) и Ninja.
+
+### Пресеты
+
+| Пресет | Каталог сборки | Конфигурация |
+| --- | --- | --- |
+| `stm32-debug` | `build/debug` | Debug, `-Og -g3`, `scmRTOS_DEBUG_ENABLE` |
+| `stm32-release` | `build/release` | Release, `-O2 -g` |
+
+### Команды
+
+```bash
+cmake --preset stm32-debug
+cmake --build --preset stm32-debug                       # обе цели
+cmake --build build/debug --target hello_rtos            # только шлюз
+cmake --build build/debug --target flash_hello_rtos      # сборка и прошивка по SWD
+```
+
+Артефакты: `build/debug/hello_rtos.elf`, `.hex`, `.bin`, `.map`.
+
+### CLion
 
 1. *File → Open* → каталог проекта; CLion подхватит `CMakePresets.json`.
-2. Выбери пресет **STM32F407 · Debug** (свой вариант из
-   `CMakeUserPresets.json` с путями).
-3. *Build → Build Project*. Артефакты — в `build/debug/`: `hello_rtos.elf`,
-   `.hex`, `.bin`, `.map`.
-4. В конфигурации запуска/отладки выбери цель **`hello_rtos`**.
-
-Базовый `CMakePresets.json` собирает обе цели; `hello_stm32f4` — старый
-bare-metal пример из `src-bare/`, он остаётся в репозитории, но к этой
-прошивке отношения не имеет.
-
-### Из консоли
-
-```bash
-export ARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
-export OPENOCD_PATH="<openocd или его каталог>"
-export WIFI_SSID="<ssid>"
-export WIFI_PASS="<пароль>"
-
-cmake --preset stm32-debug
-cmake --build --preset stm32-debug                 # обе цели
-cmake --build build/debug --target hello_rtos       # только шлюз
-```
-
-Без переменной окружения путь можно передать cache-аргументом:
-
-```bash
-cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
-      -DARM_GNU_TOOLCHAIN_PATH="<каталог тулчейна>"
-cmake --build build/debug --target hello_rtos
-```
-
-### WiFi-креды
-
-SSID и пароль попадают в прошивку только как строковые литералы
-`WIFI_SSID_STRING` / `WIFI_PASS_STRING`. Источники — `environment` в
-`CMakeUserPresets.json`, `.env` (читает CLion) или `-DWIFI_SSID=… -DWIFI_PASS=…`.
-Все три файла/способа лежат вне git; в репозитории остаются только плейсхолдеры
-`YOUR_WIFI_SSID` / `YOUR_WIFI_PASSWORD`, и с ними шлюз просто не подключится.
-Поддерживается только **2.4 ГГц**.
-
-### Артефакты и размер
-
-```
-FLASH  ≈ 76.7 КБ (15.0 % от 512 КБ)
-RAM    ≈ 12.5 КБ (9.8 % от 128 КБ)
-```
-
-Это Debug-сборка; линкер сообщает FLASH 78 528 Б, RAM 12 776 Б. В RAM входят
-стеки процессов (256 + 1024 + 4096 Б), оба приёмных кольца (1024 и 2048 Б),
-объекты ядра и статические буферы. Обе HTML-страницы и обе картинки лежат
-во FLASH.
+2. Выбрать пресет `stm32-debug local` (из `CMakeUserPresets.json`).
+3. *Build → Build Project*.
+4. Для прошивки выбрать цель `flash_hello_rtos`.
 
 ## Прошивка и отладка
 
-### Сборка + прошивка одной целью
+Цель `flash_hello_rtos` пересобирает ELF, прошивает его через OpenOCD по SWD и
+сбрасывает плату. Интерфейс и чип по умолчанию: `-f interface/stlink.cfg -f target/stm32f4x.cfg`.
+Другие значения задаются через `-DOPENOCD_BOARD_ARGS=...`.
 
-Если OpenOCD найден (через `OPENOCD_PATH` или `PATH`), CMake создаёт цель
-`flash_hello_rtos`: она пересобирает ELF, прошивает по SWD и сбрасывает плату.
-
-```bash
-cmake --build build/debug --target flash_hello_rtos
-```
-
-В CLion — выбрать `flash_hello_rtos` в списке целей и нажать Build.
-Параметры интерфейса/чипа по умолчанию:
-`-f interface/stlink.cfg -f target/stm32f4x.cfg`; при другом пробнике их
-переопределяет `-DOPENOCD_BOARD_ARGS=...`.
-
-### Вручную
+Ручная прошивка:
 
 ```bat
 REM OpenOCD
@@ -338,66 +419,66 @@ REM STM32CubeProgrammer CLI
 STM32_Programmer_CLI -c port=SWD -w build\debug\hello_rtos.hex -v -rst
 ```
 
-### Отладка в CLion (F5)
+Отладка в CLion (F5): *Run → Edit Configurations → Embedded GDB Server*, цель
+`hello_rtos` (или `build/debug/hello_rtos.elf`), GDB сервер `openocd` с теми же
+аргументами интерфейса и чипа. Сборка Debug содержит `-g3` и
+`scmRTOS_DEBUG_ENABLE = 1`, поэтому в отладчике доступны стеки и объекты ожидания.
 
-*Settings → Build, Execution, Deployment → Embedded Development*: укажи
-`openocd.exe`. Затем *Run → Edit Configurations → «+» → Embedded GDB Server*:
+### Вывод в консоли при старте
 
-* **Executable / target** — `hello_rtos` (или `build/debug/hello_rtos.elf`);
-* **GDB** — `<тулчейн>\bin\arm-none-eabi-gdb.exe`;
-* **GDB server** — `openocd.exe`, аргументы
-  `-f interface/stlink.cfg -f target/stm32f4x.cfg`;
-* **Download executable** — включено (flash + reset).
-
-Сборка Debug содержит `-g3` и `scmRTOS_DEBUG_ENABLE = 1`, поэтому в отладчике
-доступны стеки и объекты ожидания по процессам.
-
-### Консоль
-
-USART2 на PA2/PA3, **115200 8N1**, без flow control. Ожидаемый вывод:
+USART2, 115200 8N1. Пример (адреса и SSID — заглушки):
 
 ```text
-scmRTOS demo on STM32F407VET6 @ 168 MHz
-pr0=ticker, pr1=PD12 blink, pr2=esp-at
-USART3 rx: DMA (burst-end interrupt)
-[esp ] AT -> OK (link up, UART 115200)
-[esp ] WIFI joined "MyNetwork"  IP=192.168.1.42
-[esp ] UART 460800 (4x, volatile)
-[esp ] UART 921600 (8x, volatile)
-[esp ] HTTP server on http://192.168.1.42/ (port 80)
-[esp ] GET / -> served
-[esp ] GET /api/status -> served
-[esp ] GET /api/led/toggle -> served
+[  0.001] INFO  [app  ] scmRTOS demo on STM32F407VET6 @ 168 MHz
+[  0.001] INFO  [app  ] pr0=ticker, pr1=PD12 blink, pr2=esp-driver, pr3=http, pr4=iot
+[  0.002] INFO  [app  ] USART3 rx: DMA (burst-end interrupt) (iot_log_upload=off)
+[  0.410] INFO  [esp  ] AT link up (115200 baud)
+[  2.913] INFO  [esp  ] WiFi joined, IP=192.168.1.42
+[  3.120] INFO  [esp  ] UART switched to 460800 baud
+[  3.340] INFO  [esp  ] UART switched to 921600 baud
+[  3.345] INFO  [http ] HTTP server on http://192.168.1.42/ (port 80)
+[  3.902] INFO  [iot  ] link ready, ip=192.168.1.42
+[  3.903] INFO  [iot  ] connecting...
+[  4.311] INFO  [iot  ] connected
+[ 14.410] INFO  [http ] GET / -> served
 ```
 
-Если точка доступа не поднялась, процесс `pr2` повторяет bring-up раз в 3 с и
-пишет причину (`AT -> NO OK`, `WIFI join failed`). Heartbeat на PD12 мигает
-каждые 500 мс; **D2** (PA1) меняет состояние со страницы.
+Если точка доступа недоступна, драйвер повторяет bring-up и пишет причину уровнем
+`WARN` (`command failed` с шагом и командой). Процесс `iot` не подключается,
+пока драйвер не сообщит о готовности.
 
 ## Хост-тесты (doctest + CTest)
 
-`tests/` — отдельный CMake-проект, который собирается **нативным**
-компилятором и ничего не прошивает. В него попадает ровно тот же код, что
-уходит в `hello_rtos`: `esp-at/esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`,
-`utils/rx_ring.h` и `utils/dma_rx_ring.h`. Подменяются только две вещи,
-невозможные на хосте:
+`tests/` — отдельный CMake-проект. Он собирается нативным компилятором и ничего
+не прошивает. В него входит тот же код, что и в `hello_rtos`:
 
-* `tests/os_shim/scmRTOS.h` — заглушка `OS::sleep()` без планировщика;
-* `tests/log_stub.cpp` — `Log::printf()` запоминает последнюю строку.
+* ESP-AT: `esp-at/esp_at.cpp`, `esp-at/esp_at_ipd.cpp`;
+* HTTP: `web/web_router.cpp`, `web/web_server.cpp`, ассеты;
+* MQTT: `mqtt/mqtt_codec.cpp`, `mqtt/mqtt_frame.cpp`, `mqtt/mqtt_client.cpp`;
+* IoT: `iot/iot_json.cpp`, `iot/iot_rpc.cpp`, `iot/iot_client.cpp`,
+  `iot/iot_device_info.cpp`, `iot/iot_log_sink.cpp`, `iot/iot_metrics.cpp`;
+* кольца: `utils/rx_ring.h`, `utils/dma_rx_ring.h`.
 
-Швы `WebTransport` и `Led` в тестах реализуются фиктивными объектами со
-скриптом запросов и записью ответов. Всего — **60 тестовых кейсов**.
+Подменяются только две вещи, невозможные на хосте:
 
-| Файл | Предмет |
+* `tests/os_shim/scmRTOS.h` — заглушка ядра (`OS::sleep()` и event flags без планировщика);
+* `tests/log_stub.cpp` — `Log` запоминает последнюю строку и вызовы sink.
+
+Транспорт и светодиод в тестах HTTP-сервера реализуются фиктивными объектами.
+MQTT-клиент тестируется на сценарии обмена пакетами с подменённым `ByteStream`.
+
+| Файл | Что проверяется |
 | --- | --- |
-| `tests/esp_at_test.cpp` | сборка строк AT, CRLF, переполнение и ресинхронизация, классификация `OK`/`ERROR`/`FAIL`/`> `/`+IPD`/`+CWJAP:n`, `AT+CIPSEND=<id>,<len>`, HTTP-заголовки, разбор `GET <path> HTTP/…` |
-| `tests/rx_ring_test.cpp` | FIFO-порядок, точная ёмкость, отказ при переполнении, перенос индексов, `reset()` |
-| `tests/dma_rx_ring_test.cpp` | индексы от NDTR, перенос через границу буфера, ровный полный круг, перезапись непрочитанного и счётчик потерь, `reset()` |
-| `tests/web_router_test.cpp` | каждый маршрут, состояние LED «до/после», скорость линии в JSON, экранирование SSID, 404, отказ вместо обрезанного JSON |
-| `tests/web_server_test.cpp` | цикл «приём → маршрут → ответ» на фиктивном транспорте, эффект на LED, строка лога, неудачная отправка |
+| `tests/esp_at_test.cpp` | сборка строк AT, классификация ответов, `AT+CIPSEND`, HTTP-заголовки, разбор `GET` |
+| `tests/rx_ring_test.cpp` | FIFO, ёмкость, переполнение, перенос индексов, `reset()` |
+| `tests/dma_rx_ring_test.cpp` | индексы от NDTR, перенос через границу, полный круг, потери, `reset()` |
+| `tests/web_router_test.cpp` | маршруты, состояние LED, скорость линии в JSON, экранирование SSID, 404 |
+| `tests/web_server_test.cpp` | цикл «приём → маршрут → ответ», эффект на LED, лог, ошибка отправки |
+| `tests/mqtt_codec_test.cpp` | переменные целые, UTF-8, топики и фильтры, кодирование и декодирование пакетов |
+| `tests/mqtt_client_test.cpp` | CONNECT/CONNACK, QoS 0 и QoS 1, PUBACK и DUP, alias, keep-alive, SUBSCRIBE, DISCONNECT |
+| `tests/iot_client_test.cpp` | топики, JSON, RPC, атрибуты, `+IPD` с мультиплексированием, метрики, логи |
 
-Запуск (хостовые `g++`/`ninja` задаются в `tests/CMakeUserPresets.json`,
-он в `.gitignore`):
+Запуск:
 
 ```bash
 cd tests
@@ -406,25 +487,16 @@ cmake --build --preset host-local
 ctest --preset host-local
 ```
 
-Без пресетов — одной командой из корня:
+Пресет `host-local` требует `tests/CMakeUserPresets.json` (в `.gitignore`) с путями
+к хостовому компилятору и Ninja.
 
-```bat
-g++ -std=c++17 -Wall -Wextra -Wshadow -Isrc-rtos -Itests -Itests/os_shim -Ithird_party/doctest ^
-    tests/test_main.cpp tests/log_stub.cpp tests/esp_at_test.cpp tests/rx_ring_test.cpp ^
-    tests/dma_rx_ring_test.cpp tests/web_router_test.cpp tests/web_server_test.cpp ^
-    src-rtos/esp-at/esp_at.cpp src-rtos/web/web_router.cpp src-rtos/web/web_server.cpp ^
-    src-rtos/web/assets/index_page.cpp src-rtos/web/assets/not_found_page.cpp ^
-    src-rtos/web/assets/cat_image.cpp src-rtos/web/assets/cat_broken_image.cpp ^
-    src-rtos/web/assets/favicon_image.cpp -o build/host_tests.exe && build/host_tests.exe
-```
-
-Полезные ключи doctest: `-ts=web_router` (набор), `-tc="*404*"` (кейс),
+Полезные ключи doctest: `-ts=mqtt_client_publish` (набор), `-tc="*PUBACK*"` (кейс),
 `-s` (показать проверки), `--list-test-cases`.
 
 ## Драйверы: `Pin` и `Uart`
 
-Регистровые операции собраны в двух небольших классах, чтобы прикладной код
-читался как описание железа. Инициализация USART3 целиком выглядит так:
+Регистровые операции собраны в двух классах, чтобы прикладной код читался как
+описание железа:
 
 ```cpp
 constexpr Pin kPinTx{Pin::Port::C, 10};                 // USART3_TX
@@ -433,39 +505,49 @@ constexpr Uart kUart{Uart::Instance::Usart3, 42'000'000u};  // APB1
 
 kPinTx.configure_af(7, Pin::Speed::VeryHigh);
 kPinRx.configure_af(7, Pin::Speed::VeryHigh, Pin::Pull::Up);
-kUart.begin(115'200u, Uart::RxMode::Interrupt);         // 8N1, RXNEIE
+kUart.begin(115'200u, Uart::RxMode::Interrupt);
 ```
 
-`Uart::begin()` сам сбрасывает `CR1/CR2/CR3` (8 бит данных, 1 стоп-бит, без
-flow control), считает `BRR` из `PCLK` и включает `TE | RE | UE` плюс
-названный RX-триггер: `RXNEIE` в режиме `Interrupt`, `IDLEIE` и `CR3.DMAR`
-в режиме `Dma`. Второй режим включается той же строкой с
-`Uart::RxMode::Dma`; поток DMA1 Stream1 / Channel 4 настраивает `EspUart`,
-и контроллер пишет прямо в буфер `DmaRxRing`, без промежуточной копии.
-Приложение больше не пишет в регистры USART — ни в `init()`, ни в ISR:
+`Uart::begin()` сбрасывает `CR1/CR2/CR3` (8 бит, 1 стоп-бит, без flow control),
+считает `BRR` из PCLK и включает `TE | RE | UE` и выбранный триггер приёма:
+`RXNEIE` в режиме `Interrupt`, `IDLEIE` и `CR3.DMAR` в режиме `Dma`.
+`EspUart` включает DMA1 Stream1 / Channel 4 только в DMA-режиме.
 
-* `Pin` — порт + номер и именованные `Mode`/`Speed`/`Pull`, AF-настройка,
-  запись одним битом через `BSRRL`/`BSRRH`;
-* `Uart` — `begin()`, `set_baud()`, `write()`, `write_byte()`, `read()`;
-  ожидание `TXE`/`TC` и обработка `RXNE`/`ORE` спрятаны внутри.
+Настройки ESP-AT: `kKnownBauds = {115200, 460800, 921600}`; скорость USART3
+меняется через `EspUart::set_baud()` с пересчётом `BRR` от APB1 = 42 МГц.
 
-Проект использует C++17 по полной: `enum class`, `constexpr`-объекты,
-`[[nodiscard]]`, `noexcept`, разделители разрядов (`42'000'000u`),
-шаблонные процессы `OS::process<prN, stack_bytes>`. Сборка идёт с
-`-fno-exceptions -fno-rtti`; динамической памяти нет ни в прошивке, ни в тестах.
+## Размер образа
+
+Размеры FLASH и RAM печатает линкер при сборке (`-Wl,--print-memory-usage`).
+Во время работы образ занимает `storageUsedBytes` (см. телеметрию), SRAM — 128 КБ.
 
 ## Под другую плату или чип
 
-* Скрипт линкера: `ld/STM32F407VE.ld` (адреса и размеры областей).
-* Тактирование, пины, консоль: `src-rtos/board/board.cpp`; частота кварца задаётся
-  `HSE_VALUE` в `CMakeLists.txt`.
-* Таблица векторов и startup: `src-rtos/board/startup.c`.
-* Пробник/чип для OpenOCD: `-DOPENOCD_BOARD_ARGS=…`.
-* Для 5 ГГц или другого модуля меняется только реализация `WebTransport` —
-  сервер и маршрутизация останутся прежними.
+* Скрипт линкера: `ld/STM32F407VE.ld`. Размер флеша для телеметрии задан константой
+  `kFlashTotalBytes` в `src-rtos/main.cpp` и должен совпадать с `LENGTH` в скрипте.
+* Тактирование, пины и консоль: `src-rtos/board/board.cpp`; частота кварца — `HSE_VALUE`
+  в `CMakeLists.txt`.
+* Таблица векторов: `src-rtos/board/startup.c`.
+* Для другого модуля (например, 5 ГГц или другого AT-прошивки) меняется реализация
+  `WebTransport` и драйвер `EspAtDriver`; `WebServer`, маршрутизация и IoT-слой от этого не меняются.
+
+## Ограничения
+
+* Передача по USART3 опрашиваемая: процесс драйвера занят всё время передачи, и
+  эта работа попадает в метрику CPU. Тела HTTP-ответов длиной в несколько килобайт
+  заметно загружают процессор.
+* ESP-AT выполняет команды последовательно: одновременно идёт только один AT-запрос.
+* `storageUsedBytes` показывает размер образа прошивки, а не файловой системы.
+* Desired-атрибуты платформы логируются, но на устройстве не применяются.
+* Загрузка CPU не учитывает время обработчиков прерываний.
+* Хост-тесты не покрывают `EspAtDriver`, `EspUart` и процессы scmRTOS: эти части проверяются
+  только на плате.
+* Модуль `esp_at_bridge.*` всё ещё входит в список исходников `hello_rtos`, но `main.cpp`
+  его не использует; `EspAtHttpTransport` работает поверх драйвера.
 
 ## Вендоринг и лицензии
 
-* scmRTOS v5.2.0 — MIT, `third_party/scmrtos/` (ядро + порт Cortex-M4F GCC).
-* doctest 2.4.11 — MIT, один заголовок `third_party/doctest/doctest.h`.
+* scmRTOS 5.2.0 — MIT, `third_party/scmrtos/` (ядро и порт Cortex-M4F GCC).
+* ETL — MIT, `third_party/etl/` (header-only).
+* doctest — MIT, `third_party/doctest/doctest.h`.
 * CMSIS Core и `stm32f4xx.h` взяты из `scmrtos-sample-projects`.

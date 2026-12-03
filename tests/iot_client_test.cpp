@@ -16,6 +16,7 @@
 #include "iot/iot_client.h"
 #include "iot/iot_device_info.h"
 #include "iot/iot_json.h"
+#include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
 #include "iot/iot_rpc.h"
 #include "iot/iot_topics.h"
@@ -439,7 +440,7 @@ TEST_CASE("IotMetrics formats and publishes telemetry on interval") {
     IotMetrics metrics(30000u);
     MetricsSnapshot snap;
     snap.uptime_s       = 120;
-    snap.cpu_usage_pct  = 5;
+    snap.cpu_permille   = 53;   // 5.3 %
     snap.free_ram_bytes = 98304;
     snap.wifi_connected = true;
     snap.wifi_ip        = "192.168.1.42";
@@ -448,13 +449,37 @@ TEST_CASE("IotMetrics formats and publishes telemetry on interval") {
     CHECK(metrics.maybe_publish(f.iot, 1000u, snap) == MqttStatus::Ok);
     CHECK(f.stream.out_contains("v1/me/t", base));
     CHECK(f.stream.out_contains(R"("uptimeSeconds":120)", base));
-    CHECK(f.stream.out_contains(R"("freeRam":98304)", base));
+    CHECK(f.stream.out_contains(R"("cpuUsagePercent":5.3)", base));
+    CHECK(f.stream.out_contains(R"("freeHeap":98304)", base));
     CHECK(f.stream.out_contains(R"("wifiIp":"192.168.1.42")", base));
 
     // Before 30s elapses, nothing new is sent.
     const size_t after_first = f.stream.out.size();
     CHECK(metrics.maybe_publish(f.iot, 15000u, snap) == MqttStatus::Ok);
     CHECK(f.stream.out.size() == after_first);
+}
+
+TEST_CASE("IotLogSink is disabled by default and batches JSON array to v1/me/l when enabled") {
+    IotFixture f;
+    f.connect_ok();
+    const size_t base = f.stream.out.size();
+
+    IotLogSink sink;
+    CHECK_FALSE(sink.enabled());
+    sink.push(100, LogLevel::Info, "app", "ignored while disabled");
+    CHECK(sink.pending() == 0);
+    CHECK(sink.flush(f.iot) == 0);
+
+    sink.set_enabled(true);
+    sink.push(1234, LogLevel::Info, "iot", "connected");
+    sink.push(1500, LogLevel::Warn, "http", "send failed");
+    CHECK(sink.pending() == 2);
+
+    CHECK(sink.flush(f.iot) == 2);
+    CHECK(sink.pending() == 0);
+    CHECK(f.stream.out_contains("v1/me/l", base));
+    CHECK(f.stream.out_contains(R"({"ts":1234,"level":"INFO","module":"iot","message":"connected"})", base));
+    CHECK(f.stream.out_contains(R"({"ts":1500,"level":"WARN","module":"http","message":"send failed"})", base));
 }
 
 } // TEST_SUITE

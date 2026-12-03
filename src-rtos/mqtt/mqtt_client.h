@@ -43,17 +43,6 @@ public:
 
     /** @brief Handler for every PUBLISH from the server. Replaces any previous one. */
     void set_publish_callback(Mqtt5PublishCallback cb) noexcept { on_publish_ = cb; }
-
-    /**
-     * @brief Function run between link reads while connect/publish/subscribe wait
-     *        for an acknowledgement (every kMqttIdleSliceMs at most).
-     *
-     * The owner uses it to keep other work on the same link responsive, e.g. the
-     * HTTP server sharing the ESP-AT UART. It runs with no read in progress, so it
-     * may use the link itself; it must not call MqttClient methods.
-     */
-    void set_idle_callback(void (*cb)()) noexcept { on_idle_ = cb; }
-
     /**
      * @brief Open the link and perform the CONNECT / CONNACK exchange.
      *
@@ -147,7 +136,6 @@ private:
     ByteStream&           stream_;
     uint32_t           (*now_ms_)();
     Mqtt5PublishCallback  on_publish_;
-    void                (*on_idle_)() = nullptr;
 
     bool     open_               = false;   ///< Stream is open (CONNACK may still be pending).
     bool     connected_          = false;   ///< CONNACK accepted.
