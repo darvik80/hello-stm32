@@ -73,9 +73,10 @@ reset», SWO (PB3) нужен только для trace. Прошивка и о�
 | Приложение | `src-rtos/web/web_server.*` | bring-up и цикл «принять → ответить», единственный эффект — `Led` |
 | Маршрутизация | `src-rtos/web/web_router.*`, `web/assets/` | путь + состояние LED → HTML, JSON, `/ip`, картинки, 404 |
 | Шов транспорта | `src-rtos/web_transport.h` | `open()` / `receive()` / `respond()` / `link_speed()` |
-| Адаптер ESP-AT | `src-rtos/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
-| Кодек AT | `src-rtos/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
-| Транспорт | `src-rtos/esp_uart.*`, `src-rtos/utils/` (`rx_ring.h`, `dma_rx_ring.h`) | USART3; на выбор прерывание на байт или DMA на пачку, SPSC-кольца 1024 / 2048 Б |
+| Адаптер ESP-AT | `src-rtos/esp-at/esp_at_bridge.*` | `AT+CWJAP`, `+IPD`, `AT+CIPSEND`, `AT+UART_CUR`, очередь запросов, индикатор линии |
+| Кодек AT | `src-rtos/esp-at/esp_at.*` | сборка строк AT, классификация ответов, HTTP-заголовки, GET-путь |
+| ByteStream поверх ESP-AT | `src-rtos/esp-at/esp_at_stream.*`, `esp_at_ipd.*` | бинарно-безопасный `+IPD`, `CIPSTART` TCP/SSL, `CIPSEND` с gather-записью для MQTT |
+| Транспорт | `src-rtos/esp-at/esp_uart.*`, `src-rtos/utils/` (`rx_ring.h`, `dma_rx_ring.h`) | USART3; на выбор прерывание на байт или DMA на пачку, SPSC-кольца 1024 / 2048 Б |
 | Драйверы | `src-rtos/driver/` (`uart.*`, `pin.h`) | фасад регистров USART, типизированные GPIO-линии |
 | BSP | `src-rtos/board/` (`startup.c`, `board.*`, `retarget.c`) | векторы и `Reset_Handler`, PLL 8 → 168 МГц, консоль USART2, `printf` → `_write` |
 | CMSIS | `cmsis/` | регистры, NVIC, `__WFI`, базовые типы Cortex-M4F |
@@ -191,9 +192,12 @@ hello-stm32f4/
 │   ├── utils/                  # rx_ring.h, dma_rx_ring.h — SPSC-кольца приёма
 │   ├── web/                    # web_server.*, web_router.*
 │   │   └── assets/             # страницы и картинки как байтовые массивы во FLASH
-│   ├── esp_at.h/.cpp           # аппаратно-независимый кодек ESP-AT
-│   ├── esp_at_bridge.h/.cpp    # WebTransport поверх ESP-AT
-│   ├── esp_uart.h/.cpp         # USART3, выбор RX-стратегии
+│   ├── esp-at/                 # всё, что говорит с ESP32-C3 по AT
+│   │   ├── esp_at.h/.cpp       # аппаратно-независимый кодек ESP-AT
+│   │   ├── esp_at_bridge.h/.cpp# WebTransport поверх ESP-AT
+│   │   ├── esp_at_ipd.h/.cpp   # бинарно-безопасный разбор +IPD
+│   │   ├── esp_at_stream.h/.cpp# ByteStream поверх ESP-AT (MQTT/TLS)
+│   │   └── esp_uart.h/.cpp     # USART3, выбор RX-стратегии
 │   ├── web_transport.h         # шов «канал связи»
 │   ├── service.h, led.h        # интерфейсы слоёв (заголовки в корне)
 │   ├── log.h/.cpp              # printf под общим мьютексом
@@ -374,7 +378,7 @@ USART3 rx: DMA (burst-end interrupt)
 
 `tests/` — отдельный CMake-проект, который собирается **нативным**
 компилятором и ничего не прошивает. В него попадает ровно тот же код, что
-уходит в `hello_rtos`: `esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`,
+уходит в `hello_rtos`: `esp-at/esp_at.cpp`, `web/web_router.cpp`, `web/web_server.cpp`,
 `utils/rx_ring.h` и `utils/dma_rx_ring.h`. Подменяются только две вещи,
 невозможные на хосте:
 
@@ -408,7 +412,7 @@ ctest --preset host-local
 g++ -std=c++17 -Wall -Wextra -Wshadow -Isrc-rtos -Itests -Itests/os_shim -Ithird_party/doctest ^
     tests/test_main.cpp tests/log_stub.cpp tests/esp_at_test.cpp tests/rx_ring_test.cpp ^
     tests/dma_rx_ring_test.cpp tests/web_router_test.cpp tests/web_server_test.cpp ^
-    src-rtos/esp_at.cpp src-rtos/web/web_router.cpp src-rtos/web/web_server.cpp ^
+    src-rtos/esp-at/esp_at.cpp src-rtos/web/web_router.cpp src-rtos/web/web_server.cpp ^
     src-rtos/web/assets/index_page.cpp src-rtos/web/assets/not_found_page.cpp ^
     src-rtos/web/assets/cat_image.cpp src-rtos/web/assets/cat_broken_image.cpp ^
     src-rtos/web/assets/favicon_image.cpp -o build/host_tests.exe && build/host_tests.exe

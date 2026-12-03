@@ -11,7 +11,7 @@ project(hello_stm32f4 LANGUAGES C CXX ASM)
 # Everything below cross-compiles for the board. The two firmware images keep
 # fully separate source trees - src-bare/ for the bare-metal demo and src-rtos/
 # for the RTOS demo - so no source file is compiled into both. The hardware-free
-# sources in src-rtos/ (esp_at.*, web/web_router.*, web/web_server.*,
+# sources in src-rtos/ (esp-at/esp_at.*, web/web_router.*, web/web_server.*,
 # utils/rx_ring.h, utils/dma_rx_ring.h) are also built for the host as unit
 # tests: tests/CMakeLists.txt is a separate project with its own presets.
 
@@ -107,10 +107,10 @@ configure_fw_target(hello_stm32f4)
 #   pr0 tick-500ms - OS::sleep(500), signals the blink process
 #   pr1 heartbeat  - BlinkService on PD12, driven by the tick event
 #   pr2 esp-at     - WebServer (src-rtos/web) on a WebTransport implemented by
-#                    esp_at_bridge.*, which adapts ESP-AT onto esp_uart.*
-#                    (USART3 PC10/PC11) driven by the driver/uart.* register
-#                    facade and the driver/pin.h GPIO line type;
-#                    esp_at.* is the hardware-free codec, web_router.* the
+#                    src-rtos/esp-at/esp_at_bridge.*, which adapts ESP-AT onto
+#                    esp-at/esp_uart.* (USART3 PC10/PC11) driven by the
+#                    driver/uart.* register facade and the driver/pin.h GPIO
+#                    line type; esp-at/esp_at.* is the hardware-free codec, web_router.* the
 #                    hardware-free routing, service/ the LEDs, board/ the BSP
 #                    (startup, clocks, console retarget), log.* the console
 #
@@ -126,9 +126,19 @@ add_executable(hello_rtos
   src-rtos/board/retarget.c
   src-rtos/main.cpp
   src-rtos/driver/uart.cpp
-  src-rtos/esp_at.cpp
-  src-rtos/esp_at_bridge.cpp
-  src-rtos/esp_uart.cpp
+  src-rtos/esp-at/esp_at.cpp
+  src-rtos/esp-at/esp_at_bridge.cpp
+  src-rtos/esp-at/esp_at_ipd.cpp
+  src-rtos/esp-at/esp_at_stream.cpp
+  src-rtos/esp-at/esp_uart.cpp
+  src-rtos/mqtt/mqtt_codec.cpp
+  src-rtos/mqtt/mqtt_frame.cpp
+  src-rtos/mqtt/mqtt_client.cpp
+  src-rtos/iot/iot_json.cpp
+  src-rtos/iot/iot_rpc.cpp
+  src-rtos/iot/iot_client.cpp
+  src-rtos/iot/iot_device_info.cpp
+  src-rtos/iot/iot_metrics.cpp
   src-rtos/log.cpp
   src-rtos/service/led_service.cpp
   src-rtos/service/blink_service.cpp
@@ -150,6 +160,7 @@ configure_fw_target(hello_rtos)
 # Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
 target_include_directories(hello_rtos PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/etl/include   # ETL replaces std; src-rtos/etl_profile.h is picked up first
   ${SCMRTOS_DIR}/core
   ${SCMRTOS_DIR}/port/cortex/mx-gcc
 )
@@ -191,6 +202,31 @@ if(NOT WIFI_PASS STREQUAL "")
   string(REPLACE "\"" "\\\"" _pass "${_pass}")
   target_compile_definitions(hello_rtos PRIVATE WIFI_PASS_STRING="${_pass}")
 endif()
+
+#------------------------------------------------------------------------------
+# Cogitor IoT Platform credentials (hello_rtos only, out-of-band like WiFi).
+#------------------------------------------------------------------------------
+foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
+  set(${_var} "" CACHE STRING "Cogitor IoT ${_var} (empty = disabled)")
+  if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
+    set(${_var} "$ENV{${_var}}")
+  endif()
+  if(NOT ${_var} STREQUAL "")
+    string(REPLACE "\\" "\\\\" _val "${${_var}}")
+    string(REPLACE "\"" "\\\"" _val "${_val}")
+    target_compile_definitions(hello_rtos PRIVATE ${_var}_STRING="${_val}")
+  endif()
+endforeach()
+
+foreach(_var IOT_PORT IOT_TLS IOT_TOPIC_SHORT)
+  set(${_var} "" CACHE STRING "Cogitor IoT ${_var}")
+  if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
+    set(${_var} "$ENV{${_var}}")
+  endif()
+  if(NOT ${_var} STREQUAL "")
+    target_compile_definitions(hello_rtos PRIVATE ${_var}_VALUE=${${_var}})
+  endif()
+endforeach()
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.

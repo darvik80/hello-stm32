@@ -14,6 +14,7 @@ project(hello_stm32_host_tests LANGUAGES CXX)
 #   cmake --preset host-local && cmake --build --preset host-local && ctest --preset host-local
 #
 # doctest is vendored under third_party/doctest, so no download happens here.
+# ETL is vendored under third_party/etl and is header-only.
 #------------------------------------------------------------------------------
 
 set(CMAKE_CXX_STANDARD 17)
@@ -35,7 +36,11 @@ add_executable(host_tests
   dma_rx_ring_test.cpp
   web_router_test.cpp
   web_server_test.cpp
-  ${FIRMWARE_ROOT}/src-rtos/esp_at.cpp
+  mqtt_codec_test.cpp
+  mqtt_client_test.cpp
+  iot_client_test.cpp
+  ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at.cpp
+  ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_router.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_server.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/assets/index_page.cpp
@@ -43,13 +48,27 @@ add_executable(host_tests
   ${FIRMWARE_ROOT}/src-rtos/web/assets/cat_image.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/assets/cat_broken_image.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/assets/favicon_image.cpp
+  ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_codec.cpp
+  ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_frame.cpp
+  ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_client.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_json.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_rpc.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_client.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_device_info.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_metrics.cpp
 )
 
 target_include_directories(host_tests PRIVATE
-  ${FIRMWARE_ROOT}/src-rtos      # firmware headers exactly as the cross build sees them
-  ${CMAKE_CURRENT_SOURCE_DIR}    # log_stub.h
+  ${FIRMWARE_ROOT}/src-rtos              # firmware headers exactly as the cross build sees them
+  ${CMAKE_CURRENT_SOURCE_DIR}            # log_stub.h
   ${CMAKE_CURRENT_SOURCE_DIR}/os_shim
+  ${FIRMWARE_ROOT}/third_party/etl/include
 )
+
+# Keep ETL's runtime checks in the host build (the firmware strips them, see src-rtos/etl_profile.h).
+# The host test binary also links the hosted C++ library, so ETL must use the compiler's
+# std::initializer_list instead of defining its own in namespace std (that would clash).
+target_compile_definitions(host_tests PRIVATE ETL_PROFILE_KEEP_CHECKS ETL_FORCE_STD_INITIALIZER_LIST)
 
 target_link_libraries(host_tests PRIVATE doctest)
 

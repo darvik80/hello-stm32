@@ -10,7 +10,7 @@
 
 #include <cstring>
 
-#include "esp_at.h"
+#include "esp-at/esp_at.h"
 
 using Kind = EspAt::Kind;
 using Line = EspAt::Line;

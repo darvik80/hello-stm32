@@ -9,7 +9,7 @@
 #include <cstring>
 #include <initializer_list>
 
-#include "esp_at.h"
+#include "esp-at/esp_at.h"
 #include "web/assets/cat_broken_image.h"
 #include "web/assets/cat_image.h"
 #include "web/assets/favicon_image.h"
