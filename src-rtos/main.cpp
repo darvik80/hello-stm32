@@ -20,6 +20,7 @@
 
 #include "stm32f4xx.h"   // __WFI, NVIC_SystemReset
 #include "board/board.h"   // board_init(), uart retarget via _write()
+#include "board/flash_config.h"
 #include <scmRTOS.h>
 
 #include "driver/pin.h"
@@ -29,6 +30,7 @@
 #include "iot/iot_client.h"
 #include "iot/iot_config.h"
 #include "iot/iot_device_info.h"
+#include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
 #include "log.h"
@@ -197,11 +199,85 @@ void do_reboot()
     NVIC_SystemReset();
 }
 
+void forward_log_to_iot(uint32_t ts_ms, LogLevel level, const char* module, const char* msg);
+
+DeviceConfig g_device_cfg{};
+bool         g_report_cfg_pending = false;
+
+bool parse_log_level(etl::string_view s, LogLevel& out) noexcept
+{
+    if (s == "trace" || s == "TRACE") { out = LogLevel::Trace; return true; }
+    if (s == "debug" || s == "DEBUG") { out = LogLevel::Debug; return true; }
+    if (s == "info"  || s == "INFO")  { out = LogLevel::Info;  return true; }
+    if (s == "warn"  || s == "WARN")  { out = LogLevel::Warn;  return true; }
+    if (s == "crit"  || s == "CRIT" || s == "error" || s == "ERROR") {
+        out = LogLevel::Crit;
+        return true;
+    }
+    if (s == "off" || s == "OFF") { out = LogLevel::Off; return true; }
+    return false;
+}
+
+const char* log_level_str(LogLevel lvl) noexcept
+{
+    switch (lvl) {
+    case LogLevel::Trace: return "trace";
+    case LogLevel::Debug: return "debug";
+    case LogLevel::Info:  return "info";
+    case LogLevel::Warn:  return "warn";
+    case LogLevel::Crit:  return "crit";
+    case LogLevel::Off:   return "off";
+    }
+    return "info";
+}
+
+void apply_log_config(const DeviceConfig& cfg) noexcept;
+
+void handle_desired_json(etl::string_view payload)
+{
+    etl::string_view obj = payload;
+    etl::string_view nested;
+    if (cogitor::iot::json_find_raw(payload, "desired", nested) &&
+        !nested.empty() && nested.front() == '{') {
+        obj = nested;
+    }
+
+    DeviceConfig next = g_device_cfg;
+    bool         seen = false;
+
+    bool enabled = false;
+    if (cogitor::iot::json_get_bool(obj, "logsEnabled", enabled)) {
+        next.logs_enabled = enabled;
+        seen              = true;
+    }
+    etl::string_view lvl_sv;
+    LogLevel         lvl = next.log_level;
+    if (cogitor::iot::json_get_string(obj, "logLevel", lvl_sv) &&
+        parse_log_level(lvl_sv, lvl)) {
+        next.log_level = lvl;
+        seen           = true;
+    }
+
+    if (!seen) return;
+
+    if (next != g_device_cfg) {
+        g_device_cfg = next;
+        apply_log_config(g_device_cfg);
+        const bool saved = FlashConfig::save(g_device_cfg);
+        LOG_INFO("iot", "log config updated: enabled=%s level=%s flash=%s",
+                 g_device_cfg.logs_enabled ? "on" : "off",
+                 log_level_str(g_device_cfg.log_level),
+                 saved ? "saved" : "err");
+        g_report_cfg_pending = true;
+    }
+}
+
 void on_attr_update(etl::string_view payload)
 {
     LOG_INFO("iot", "desired update (%u B): %.*s",
              static_cast<unsigned>(payload.size()),
              static_cast<int>(payload.size()), payload.data());
+    handle_desired_json(payload);
 }
 
 void on_attr_response(etl::string_view req_id, etl::string_view payload)
@@ -209,6 +285,7 @@ void on_attr_response(etl::string_view req_id, etl::string_view payload)
     LOG_INFO("iot", "attr response id=%.*s (%u B)",
              static_cast<int>(req_id.size()), req_id.data(),
              static_cast<unsigned>(payload.size()));
+    handle_desired_json(payload);
 }
 
 #ifndef WIFI_SSID_STRING
@@ -234,29 +311,56 @@ WebServer                  g_web_server(g_web_transport, g_led_web);
 MqttClient                 g_mqtt_client(g_mqtt_stream, rtos_now_ms);
 cogitor::iot::IotClient    g_iot_client(g_mqtt_client, cogitor::iot::make_iot_config());
 cogitor::iot::IotMetrics   g_iot_metrics(10000u);
-cogitor::iot::IotLogSink   g_iot_log_sink(cogitor::iot::kIotLogUpload,
-                                          log_sink_lock, log_sink_unlock);
+cogitor::iot::IotLogSink   g_iot_log_sink(false, log_sink_lock, log_sink_unlock);
+
+namespace {
 
 void forward_log_to_iot(uint32_t ts_ms, LogLevel level, const char* module, const char* msg)
 {
     g_iot_log_sink.push(ts_ms, level, module, msg);
 }
 
+void apply_log_config(const DeviceConfig& cfg) noexcept
+{
+    g_iot_log_sink.set_enabled(cfg.logs_enabled);
+    Log::set_sink(cfg.logs_enabled ? forward_log_to_iot : nullptr, cfg.log_level);
+}
+
+void report_log_config()
+{
+    char buf[96];
+    cogitor::iot::JsonWriter w(buf, sizeof buf);
+    w.begin_object();
+    w.kv_bool("logsEnabled", g_device_cfg.logs_enabled);
+    w.kv_str("logLevel", etl::string_view(log_level_str(g_device_cfg.log_level)));
+    w.end_object();
+    if (w.ok()) {
+        g_iot_client.publish_attributes(w.view());
+    }
+}
+
+} // namespace
+
 int main()
 {
     board_init();
     setvbuf(stdout, nullptr, _IONBF, 0);
 
-    if (cogitor::iot::kIotLogUpload) {
-        Log::set_sink(forward_log_to_iot, LogLevel::Info);
+    const bool from_flash = FlashConfig::load(g_device_cfg);
+    if (!from_flash) {
+        g_device_cfg.logs_enabled = cogitor::iot::kIotLogUpload;
+        g_device_cfg.log_level    = LogLevel::Info;
     }
+    apply_log_config(g_device_cfg);
 
     LOG_INFO("app", "scmRTOS demo on STM32F407VET6 @ 168 MHz");
     LOG_INFO("app", "pr0=ticker, pr1=PD12 blink, pr2=esp-driver, pr3=http, pr4=iot");
-    LOG_INFO("app", "USART3 rx: %s (iot_log_upload=%s)",
+    LOG_INFO("app", "USART3 rx: %s (logs=%s/%s, src=%s)",
              g_esp_uart.strategy() == EspUart::RxStrategy::Dma
                  ? "DMA (burst-end interrupt)" : "byte interrupt",
-             cogitor::iot::kIotLogUpload ? "on" : "off");
+             g_device_cfg.logs_enabled ? "on" : "off",
+             log_level_str(g_device_cfg.log_level),
+             from_flash ? "flash" : "default");
 
     // Mark the free SRAM below main's frame for ISR stack-depth tracking. main() never
     // returns, so its frame (above the current SP) stays put. Interrupts are masked and
@@ -354,6 +458,7 @@ namespace OS {
                         LOG_INFO("iot", "connected");
                         cogitor::iot::publish_device_info_and_request_desired(
                             g_iot_client, kDeviceInfo);
+                        report_log_config();
                         g_iot_metrics.reset(rtos_now_ms());
                     }
                     else
@@ -374,6 +479,10 @@ namespace OS {
                 }
                 else
                 {
+                    if (g_report_cfg_pending) {
+                        g_report_cfg_pending = false;
+                        report_log_config();
+                    }
                     g_iot_log_sink.flush(g_iot_client);
 
                     // The ISR watermark scan walks the whole painted area: once per second is plenty.

@@ -123,6 +123,7 @@ set(SCMRTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scmrtos)
 add_executable(hello_rtos
   src-rtos/board/startup.c
   src-rtos/board/board.cpp
+  src-rtos/board/flash_config.cpp
   src-rtos/board/retarget.c
   src-rtos/main.cpp
   src-rtos/driver/uart.cpp
