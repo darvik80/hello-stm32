@@ -102,7 +102,6 @@ void EspAtIpdParser::http_reset() noexcept
     http_.line_len      = 0;
     http_.headers_done  = false;
     http_.last_cr       = false;
-    http_.host_len      = 0;
     http_.fwd_len       = 0;
     http_.ip_len        = 0;
 }
@@ -136,7 +135,6 @@ void EspAtIpdParser::http_end_line() noexcept
         size_t*     len;
     };
     const Field fields[] = {
-        {"host:",              http_.host, &http_.host_len},
         {"x-forwarded-host:",  http_.fwd,  &http_.fwd_len},
         {"x-real-ip:",         http_.ip,   &http_.ip_len},
     };
@@ -157,7 +155,6 @@ void EspAtIpdParser::http_deliver() noexcept
     if (!http_sink_ || http_.first_len == 0) return;
     HttpHead head;
     head.first_line      = etl::string_view(http_.first, http_.first_len);
-    head.host            = etl::string_view(http_.host, http_.host_len);
     head.forwarded_host  = etl::string_view(http_.fwd, http_.fwd_len);
     head.real_ip         = etl::string_view(http_.ip, http_.ip_len);
     http_sink_(ipd_conn_id_, head, http_ctx_);

@@ -14,7 +14,6 @@
  */
 struct HttpHead {
     etl::string_view first_line;      ///< Request line, e.g. "GET /api/led HTTP/1.1".
-    etl::string_view host;            ///< Host header value.
     etl::string_view forwarded_host;  ///< X-Forwarded-Host header value.
     etl::string_view real_ip;         ///< X-Real-IP header value.
 };
@@ -29,8 +28,8 @@ struct HttpHead {
  * When set_stream_conn_id(id) is configured (CIPMUX=1 shared with HTTP):
  *   - `+IPD,<id>,<len>:` bytes go into the binary payload ring (for MQTT).
  *   - `+IPD,<other>,<len>:` frame is parsed as an HTTP request: once the whole
- *     frame has arrived, the request line and the Host / X-Forwarded-Host /
- *     X-Real-IP header values are delivered to the HTTP sink callback.
+ *     frame has arrived, the request line and the X-Forwarded-Host / X-Real-IP
+ *     header values are delivered to the HTTP sink callback.
  *   - `<id>,CLOSED` sets closed_seen() only for the stream connection id.
  *
  * Hardware-free and zero-allocation; unit-tested on the host.
@@ -128,8 +127,6 @@ private:
         size_t line_len     = 0;
         bool   headers_done = false;       ///< Empty line seen; later lines are ignored.
         bool   last_cr      = false;       ///< Previous byte was CR (so LF is its pair).
-        char   host[kValueCap]{};
-        size_t host_len     = 0;
         char   fwd[kValueCap]{};
         size_t fwd_len      = 0;
         char   ip[kValueCap]{};

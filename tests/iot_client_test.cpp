@@ -391,20 +391,19 @@ TEST_CASE("mux demux separates HTTP conn 0 from MQTT conn 4") {
     CHECK(out[2] == 0x01);
 }
 
-TEST_CASE("HTTP frame delivers Host, X-Forwarded-Host and X-Real-IP headers") {
+TEST_CASE("HTTP frame delivers X-Forwarded-Host and X-Real-IP header values") {
     EspAtIpdParser p;
     p.set_stream_conn_id(4);
 
     struct HttpCap {
         int calls = 0;
-        std::string first, host, fwd, ip;
+        std::string first, fwd, ip;
     } cap;
     p.set_http_sink(
         [](int, const HttpHead& h, void* ctx) {
             auto* c = static_cast<HttpCap*>(ctx);
             ++c->calls;
             c->first.assign(h.first_line.data(), h.first_line.size());
-            c->host.assign(h.host.data(), h.host.size());
             c->fwd.assign(h.forwarded_host.data(), h.forwarded_host.size());
             c->ip.assign(h.real_ip.data(), h.real_ip.size());
         },
@@ -412,7 +411,7 @@ TEST_CASE("HTTP frame delivers Host, X-Forwarded-Host and X-Real-IP headers") {
 
     const std::string req =
         "GET /ip HTTP/1.1\r\n"
-        "host:   stm32.local\r\n"
+        "Host: stm32.local\r\n"
         "X-Forwarded-Host: public.example.com\r\n"
         "x-real-ip:203.0.113.7\r\n"
         "User-Agent: test\r\n"
@@ -422,7 +421,6 @@ TEST_CASE("HTTP frame delivers Host, X-Forwarded-Host and X-Real-IP headers") {
 
     CHECK(cap.calls == 1);
     CHECK(cap.first == "GET /ip HTTP/1.1");
-    CHECK(cap.host == "stm32.local");
     CHECK(cap.fwd == "public.example.com");
     CHECK(cap.ip == "203.0.113.7");
 }
@@ -433,27 +431,25 @@ TEST_CASE("absent proxy headers stay empty and bare LF line endings are accepted
 
     struct HttpCap {
         int calls = 0;
-        std::string first, host, fwd, ip;
+        std::string first, fwd, ip;
     } cap;
     p.set_http_sink(
         [](int, const HttpHead& h, void* ctx) {
             auto* c = static_cast<HttpCap*>(ctx);
             ++c->calls;
             c->first.assign(h.first_line.data(), h.first_line.size());
-            c->host.assign(h.host.data(), h.host.size());
             c->fwd.assign(h.forwarded_host.data(), h.forwarded_host.size());
             c->ip.assign(h.real_ip.data(), h.real_ip.size());
         },
         &cap);
 
-    // LF-only line endings; no proxy headers; body bytes after the blank line are ignored.
+    // LF-only line endings; empty X-Real-IP; body bytes after the blank line are ignored.
     const std::string req = "GET /a HTTP/1.1\nHost: a.example\nX-Real-IP:\n\nX-Real-IP: 1.2.3.4\n";
     const std::string frame = "+IPD,2," + std::to_string(req.size()) + ":" + req;
     for (char c : frame) p.feed(static_cast<uint8_t>(c));
 
     CHECK(cap.calls == 1);
     CHECK(cap.first == "GET /a HTTP/1.1");
-    CHECK(cap.host == "a.example");
     CHECK(cap.fwd.empty());
     CHECK(cap.ip.empty());
 }

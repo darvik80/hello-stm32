@@ -260,10 +260,10 @@ TEST_CASE("the served path is logged with its outcome")
     REQUIRE(server.serve_once("192.168.1.21"));
     CHECK(log_stub::count() == 1);
     CHECK(std::strstr(log_stub::last(), "GET /cat -> served") != nullptr);
-    CHECK(std::strstr(log_stub::last(), "(host=-, fwd-host=-, real-ip=-)") != nullptr);
+    CHECK(std::strstr(log_stub::last(), "(fwd-host=-, real-ip=-)") != nullptr);
 }
 
-TEST_CASE("the log names the original host from proxy and host headers")
+TEST_CASE("the log names the original client from proxy headers")
 {
     FakeTransport t;
     FakeLed       led;
@@ -271,14 +271,13 @@ TEST_CASE("the log names the original host from proxy and host headers")
     log_stub::reset();
 
     RequestInfo info;
-    std::strcpy(info.host, "stm32.local");
     std::strcpy(info.forwarded_host, "public.example.com");
     std::strcpy(info.real_ip, "203.0.113.7");
     t.expect("/ip", 3, info);
 
     REQUIRE(server.serve_once("192.168.1.21"));
     CHECK(std::strstr(log_stub::last(),
-                      "GET /ip -> served (host=stm32.local, fwd-host=public.example.com, "
+                      "GET /ip -> served (fwd-host=public.example.com, "
                       "real-ip=203.0.113.7)") != nullptr);
 }
 

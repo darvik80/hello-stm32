@@ -22,10 +22,9 @@ const char* or_dash(const char* s) noexcept
 
 bool WebServer::serve_once(const char* ip)
 {
-    int         id = 0;
-    char        path[64];
-    RequestInfo info;
-    if (!transport_.receive(id, path, sizeof path, &info))
+    int  id = 0;
+    char path[64];
+    if (!transport_.receive(id, path, sizeof path, &info_))
         return false;
 
     const WebRouter::Response r =
@@ -36,11 +35,11 @@ bool WebServer::serve_once(const char* ip)
 
     const bool served = transport_.respond(id, r.status, r.ctype, r.body, r.len);
     if (served) {
-        LOG_INFO("http", "GET %s -> served (host=%s, fwd-host=%s, real-ip=%s)", path,
-                 or_dash(info.host), or_dash(info.forwarded_host), or_dash(info.real_ip));
+        LOG_INFO("http", "GET %s -> served (fwd-host=%s, real-ip=%s)", path,
+                 or_dash(info_.forwarded_host), or_dash(info_.real_ip));
     } else {
-        LOG_WARN("http", "GET %s -> send failed (host=%s, fwd-host=%s, real-ip=%s)", path,
-                 or_dash(info.host), or_dash(info.forwarded_host), or_dash(info.real_ip));
+        LOG_WARN("http", "GET %s -> send failed (fwd-host=%s, real-ip=%s)", path,
+                 or_dash(info_.forwarded_host), or_dash(info_.real_ip));
     }
     return true;
 }

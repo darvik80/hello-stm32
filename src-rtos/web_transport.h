@@ -4,13 +4,12 @@
 #include <cstdint>
 
 /**
- * @brief Client-side details of one request, for logging and diagnostics.
+ * @brief Proxy-supplied details of one request, for logging.
  *
  * Every field is NUL-terminated and empty when the client did not send the header.
  * Values are truncated to the capacity of the field.
  */
 struct RequestInfo {
-    char host[64]           = {};   ///< Host header as sent by the client.
     char forwarded_host[64] = {};   ///< X-Forwarded-Host (set by a reverse proxy).
     char real_ip[64]        = {};   ///< X-Real-IP (set by a reverse proxy).
 };
@@ -49,7 +48,7 @@ public:
      * @param[out] conn_id   Connection identifier to reply on.
      * @param[out] path      Request target path, NUL-terminated.
      * @param[in]  path_cap  Capacity of @p path.
-     * @param[out] info      Optional; receives the request's host and proxy headers.
+     * @param[out] info      Optional; receives the request's proxy headers.
      * @return true when a request was received and @p path is filled.
      */
     virtual bool receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info) = 0;

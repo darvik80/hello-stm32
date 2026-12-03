@@ -115,7 +115,7 @@ public:
 
     /**
      * @brief Wait up to @p timeout_ms for an HTTP request; fills @p conn_id, @p path and,
-     *        when @p info is non-null, the request's host and proxy headers.
+     *        when @p info is non-null, the request's X-Forwarded-Host and X-Real-IP values.
      */
     bool http_pop(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info,
                   uint32_t timeout_ms);
@@ -180,7 +180,6 @@ private:
     struct HttpPending {
         int  conn_id = -1;
         char path[kPathCap] = {};
-        char host[kInfoCap] = {};
         char forwarded_host[kInfoCap] = {};
         char real_ip[kInfoCap]        = {};
     };

@@ -53,6 +53,7 @@ private:
     Led&          led_;
     const char*   ssid_ = "";
     char          json_[96];   ///< Scratch for generated bodies; sized for the longest status.
+    RequestInfo   info_;       ///< Proxy headers of the request being served (kept off the stack).
 };
 
 #endif

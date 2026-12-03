@@ -192,21 +192,29 @@ bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, RequestI
 {
     const uint32_t start = now_ms();
     for (;;) {
+        // Only the index is shared: the producer never writes the tail slot, so the copy
+        // runs with interrupts enabled and the tail advances once it is done.
+        bool        ready = false;
+        uint8_t     idx   = 0;
         {
             IrqLock lock;
             if (http_tail_ != http_head_) {
-                const HttpPending& slot = http_q_[http_tail_];
-                conn_id = slot.conn_id;
-                std::snprintf(path, path_cap, "%s", slot.path);
-                if (info) {
-                    std::snprintf(info->host, sizeof info->host, "%s", slot.host);
-                    std::snprintf(info->forwarded_host, sizeof info->forwarded_host, "%s",
-                                  slot.forwarded_host);
-                    std::snprintf(info->real_ip, sizeof info->real_ip, "%s", slot.real_ip);
-                }
-                http_tail_ = static_cast<uint8_t>((http_tail_ + 1u) % kHttpSlots);
-                return true;
+                ready = true;
+                idx   = http_tail_;
             }
+        }
+        if (ready) {
+            const HttpPending& slot = http_q_[idx];
+            conn_id = slot.conn_id;
+            std::snprintf(path, path_cap, "%s", slot.path);
+            if (info) {
+                std::snprintf(info->forwarded_host, sizeof info->forwarded_host, "%s",
+                              slot.forwarded_host);
+                std::snprintf(info->real_ip, sizeof info->real_ip, "%s", slot.real_ip);
+            }
+            IrqLock lock;
+            http_tail_ = static_cast<uint8_t>((http_tail_ + 1u) % kHttpSlots);
+            return true;
         }
         const uint32_t elapsed = now_ms() - start;
         if (elapsed >= timeout_ms) return false;
@@ -296,8 +304,6 @@ void EspAtDriver::queue_http(int conn_id, const HttpHead& head)
         return;
     }
     // Header values are optional; an absent one becomes an empty string.
-    std::snprintf(slot.host, sizeof slot.host, "%.*s", static_cast<int>(head.host.size()),
-                  head.host.data());
     std::snprintf(slot.forwarded_host, sizeof slot.forwarded_host, "%.*s",
                   static_cast<int>(head.forwarded_host.size()), head.forwarded_host.data());
     std::snprintf(slot.real_ip, sizeof slot.real_ip, "%.*s", static_cast<int>(head.real_ip.size()),

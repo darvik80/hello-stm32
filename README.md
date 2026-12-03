@@ -146,7 +146,7 @@ sequenceDiagram
 
     B->>E: GET /api/led/toggle HTTP/1.1
     E-->>D: +IPD,id,len: GET /api/led/toggle HTTP/1.1
-    D-->>S: http_pop() → conn_id, path
+    D-->>S: http_pop() → conn_id, path, X-Forwarded-Host / X-Real-IP
     S->>R: dispatch(path, led, ssid, ip, link_speed())
     R-->>S: Response{200 OK, JSON}
     S->>L: set(apply(action))
@@ -447,8 +447,12 @@ USART2, 115200 8N1. Пример (адреса и SSID — заглушки):
 [  3.902] INFO  [iot  ] link ready, ip=192.168.1.42
 [  3.903] INFO  [iot  ] connecting...
 [  4.311] INFO  [iot  ] connected
-[ 14.410] INFO  [http ] GET / -> served
+[ 14.410] INFO  [http ] GET / -> served (fwd-host=-, real-ip=-)
 ```
+
+В строке журнала HTTP-запроса указываются заголовки `X-Forwarded-Host` и `X-Real-IP`
+(пустые значения выводятся как `-`). Заголовки читаются из того же `+IPD`-кадра, что и
+строка запроса; значения обрезаются до 64 символов.
 
 Если точка доступа недоступна, драйвер повторяет bring-up и пишет причину уровнем
 `WARN` (`command failed` с шагом и командой). Процесс `iot` не подключается,
