@@ -1,4 +1,5 @@
-/* Linker script for STM32F407VET6: 512K flash (384K code + 128K Sector 7 config), 128K SRAM, 64K CCM RAM. */
+/* Linker script for STM32F407VET6: 512K flash (384K code + 128K Sector 7 config), 128K SRAM
+   (96K firmware + 32K applet slots), 64K CCM RAM. */
 
 ENTRY(Reset_Handler)
 
@@ -8,7 +9,10 @@ MEMORY
 {
   FLASH  (rx)  : ORIGIN = 0x08000000, LENGTH = 384K
   CONFIG (r)   : ORIGIN = 0x08060000, LENGTH = 128K
-  RAM    (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
+  /* Firmware RAM. The top 32K of SRAM is APPLET_RAM: two 16K slots for applet
+     images (src-rtos/applet/applet_loader.cpp). The firmware never links there. */
+  RAM         (xrw) : ORIGIN = 0x20000000, LENGTH = 96K
+  APPLET_RAM  (rwx) : ORIGIN = 0x20018000, LENGTH = 32K
   CCMRAM (rw)  : ORIGIN = 0x10000000, LENGTH = 64K
 }
 

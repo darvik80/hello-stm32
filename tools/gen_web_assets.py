@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Generate the FLASH-resident web pages from their HTML sources.
+"""Generate the built-in web pages from their HTML sources.
 
 Each page in PAGES is read from src-rtos/web/assets/html/<name>.html, compressed
 with gzip (level 9, mtime 0, so the output is reproducible) and written as a C
 byte array to src-rtos/web/assets/<name>_page.cpp. The server sends these bytes
 with "Content-Encoding: gzip", so the device never decompresses anything.
+
+Only the 404 page is built in. The site (index.html and its images) is stored on
+the flash volume; tools/publish_site.py gzips and uploads it.
 
 Run after editing an HTML source:
     python tools/gen_web_assets.py
@@ -17,7 +20,6 @@ ASSETS = ROOT / "src-rtos" / "web" / "assets"
 
 # source file stem -> C++ namespace (and generated file stem)
 PAGES = {
-    "index": "index_page",
     "not_found": "not_found_page",
 }
 

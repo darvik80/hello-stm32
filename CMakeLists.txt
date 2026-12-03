@@ -127,6 +127,13 @@ add_executable(hello_rtos
   src-rtos/board/retarget.c
   src-rtos/main.cpp
   src-rtos/driver/uart.cpp
+  src-rtos/storage/w25q16.cpp
+  src-rtos/storage/sd_card.cpp
+  src-rtos/storage/card_fs.cpp
+  src-rtos/storage/lfs_volume.cpp
+  src-rtos/storage/flash_fs.cpp
+  src-rtos/applet/applet_host.cpp
+  src-rtos/applet/applet_loader.cpp
   src-rtos/esp-at/esp_at.cpp
   src-rtos/esp-at/esp_at_driver.cpp
   src-rtos/esp-at/esp_at_ipd.cpp
@@ -152,11 +159,7 @@ add_executable(hello_rtos
   src-rtos/service/blink_service.cpp
   src-rtos/web/web_server.cpp
   src-rtos/web/web_router.cpp
-  src-rtos/web/assets/index_page.cpp
   src-rtos/web/assets/not_found_page.cpp
-  src-rtos/web/assets/cat_image.cpp
-  src-rtos/web/assets/cat_broken_image.cpp
-  src-rtos/web/assets/favicon_image.cpp
   ${SCMRTOS_DIR}/core/os_kernel.cpp
   ${SCMRTOS_DIR}/core/os_services.cpp
   ${SCMRTOS_DIR}/core/usrlib.cpp
@@ -164,6 +167,37 @@ add_executable(hello_rtos
   ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target_asm.S
 )
 configure_fw_target(hello_rtos)
+
+#------------------------------------------------------------------------------
+# Applets: separate programs that run from the SRAM slots at the top of SRAM
+# (ld/STM32F407VE.ld, APPLET_RAM). They are not linked into hello_rtos. Each one is
+# built by tools/build_applet.py into build/apps/<name>.app, which tools/publish_apps.py
+# stores on the on-board flash under /flash/apps/. Target: `applets`.
+#------------------------------------------------------------------------------
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(APPLET_IMAGE_DIR ${CMAKE_BINARY_DIR}/apps)
+set(APPLET_IMAGES ${APPLET_IMAGE_DIR}/site.app ${APPLET_IMAGE_DIR}/store.app)
+file(GLOB_RECURSE APPLET_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src-applet/*)
+add_custom_command(
+  OUTPUT ${APPLET_IMAGES}
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_applet.py
+          --cxx ${CMAKE_CXX_COMPILER}
+          --out ${APPLET_IMAGE_DIR}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_applet.py ${APPLET_SOURCES}
+          ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/applet/applet_abi.h
+  COMMENT "Building applet images (build/apps/*.app)"
+  VERBATIM
+)
+add_custom_target(applets DEPENDS ${APPLET_IMAGES})
+
+# The firmware carries a copy of store.app (applet/builtin_apps.S): the bootstrap that
+# lets a blank board receive images over HTTP. It is built before hello_rtos links.
+set_source_files_properties(src-rtos/applet/builtin_apps.S PROPERTIES
+  COMPILE_DEFINITIONS "BUILTIN_STORE_APP=\"${APPLET_IMAGE_DIR}/store.app\""
+  OBJECT_DEPENDS "${APPLET_IMAGE_DIR}/store.app"
+)
+target_sources(hello_rtos PRIVATE src-rtos/applet/builtin_apps.S)
+add_dependencies(hello_rtos applets)
 
 #------------------------------------------------------------------------------
 # mbedTLS 3.6 (third_party/mbedtls) for DTLS 1.2 PSK on CoAPS (:5684).
@@ -201,6 +235,18 @@ target_include_directories(hello_rtos PRIVATE
   ${MBEDTLS_DIR}/library
 )
 target_compile_definitions(hello_rtos PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
+
+#------------------------------------------------------------------------------
+# LittleFS 2.11.3 (third_party/littlefs, BSD-3-Clause) for the microSD filesystem.
+# Built without malloc: every buffer is a member of storage/lfs_volume.h. Error and
+# debug printing is compiled out, so the library needs no stdio.
+#------------------------------------------------------------------------------
+set(LFS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/littlefs)
+target_sources(hello_rtos PRIVATE ${LFS_DIR}/lfs.c ${LFS_DIR}/lfs_util.c)
+target_include_directories(hello_rtos PRIVATE ${LFS_DIR})
+target_compile_definitions(hello_rtos PRIVATE
+  LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
+set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
 target_include_directories(hello_rtos PRIVATE
@@ -262,6 +308,15 @@ if(IOT_TRANSPORT STREQUAL "COAP" OR IOT_TRANSPORT STREQUAL "coap" OR IOT_TRANSPO
 elseif(IOT_TRANSPORT STREQUAL "MQTT" OR IOT_TRANSPORT STREQUAL "mqtt" OR IOT_TRANSPORT STREQUAL "1")
   target_compile_definitions(hello_rtos PRIVATE IOT_TRANSPORT=1)
 endif()
+
+# Shared secret for HTTP PUT /fs/<path> (microSD upload, tools/upload.py). Empty disables
+# uploads. Unlike the Wi-Fi/IoT values it is compiled into the image: anyone holding the
+# .bin can read it. Use a random alphanumeric string, not a password you reuse elsewhere.
+set(UPLOAD_TOKEN "" CACHE STRING "HTTP PUT /fs upload token (empty disables uploads)")
+if(UPLOAD_TOKEN STREQUAL "" AND NOT "$ENV{UPLOAD_TOKEN}" STREQUAL "")
+  set(UPLOAD_TOKEN "$ENV{UPLOAD_TOKEN}")
+endif()
+target_compile_definitions(hello_rtos PRIVATE "WEB_UPLOAD_TOKEN=\"${UPLOAD_TOKEN}\"")
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.

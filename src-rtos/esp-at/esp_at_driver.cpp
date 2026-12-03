@@ -22,6 +22,9 @@ constexpr uint8_t  kIpTries         = 10;
 constexpr uint32_t kBaudDefault     = 115200;
 constexpr uint32_t kBaudFast        = 460800;
 constexpr uint32_t kBaudUltra       = 921600;
+// Working link rate after bring-up. 921600 outruns the W25Q16 write path: uploads
+// larger than ~10 KB overflowed the RX rings. The module is stepped down to this rate.
+constexpr uint32_t kBaudLink        = kBaudFast;
 constexpr uint32_t kKnownBauds[]    = { kBaudDefault, kBaudFast, kBaudUltra };
 constexpr uint8_t  kKnownBaudCount  = static_cast<uint8_t>(sizeof kKnownBauds / sizeof kKnownBauds[0]);
 
@@ -183,6 +186,11 @@ bool EspAtDriver::http_send(int conn_id, const uint8_t* head, size_t head_len,
 
 bool EspAtDriver::http_close(int conn_id)
 {
+    {
+        // A reply ends the request: whatever body was held for this connection is dropped.
+        IrqLock lock;
+        parser_.abort_body(conn_id);
+    }
     Request& r = req_http_close_;
     r.kind       = Kind::Command;
     r.conn       = conn_id;
@@ -238,9 +246,14 @@ bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, RequestI
             conn_id = slot.conn_id;
             std::snprintf(path, path_cap, "%s", slot.path);
             if (info) {
+                std::snprintf(info->method, sizeof info->method, "%s", slot.method);
                 std::snprintf(info->forwarded_host, sizeof info->forwarded_host, "%s",
                               slot.forwarded_host);
                 std::snprintf(info->real_ip, sizeof info->real_ip, "%s", slot.real_ip);
+                std::snprintf(info->upload_token, sizeof info->upload_token, "%s",
+                              slot.upload_token);
+                info->content_length = slot.content_length;
+                info->body_accepted  = slot.body_accepted;
             }
             IrqLock lock;
             http_tail_ = static_cast<uint8_t>((http_tail_ + 1u) % kHttpSlots);
@@ -250,6 +263,29 @@ bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, RequestI
         if (elapsed >= timeout_ms) return false;
         const uint32_t left = timeout_ms - elapsed;
         http_ev_.wait(static_cast<timeout_t>(left < kSliceMs ? left : kSliceMs));
+    }
+}
+
+int EspAtDriver::http_read_body(int conn_id, uint8_t* dst, size_t cap, uint32_t timeout_ms)
+{
+    const uint32_t start = now_ms();
+    for (;;) {
+        size_t   n       = 0;
+        uint32_t pending = 0;
+        int      owner   = -1;
+        {
+            IrqLock lock;
+            n       = parser_.read_body(dst, cap);
+            pending = parser_.body_pending();
+            owner   = parser_.body_conn_id();
+        }
+        if (owner != conn_id) return -1;
+        if (n > 0) return static_cast<int>(n);
+        if (pending == 0) return 0;               // whole body consumed
+        const uint32_t elapsed = now_ms() - start;
+        if (elapsed >= timeout_ms) return -1;
+        const uint32_t left = timeout_ms - elapsed;
+        body_ev_.wait(static_cast<timeout_t>(left < kSliceMs ? left : kSliceMs));
     }
 }
 
@@ -293,12 +329,21 @@ void EspAtDriver::service(uint32_t now)
     start_next(now);
     if (parser_.payload_available() || mqtt_closed_) mqtt_ev_.signal();
     if (http_head_ != http_tail_)                    http_ev_.signal();
+    if (parser_.body_available() || parser_.body_pending() == 0) body_ev_.signal();
 }
 
 void EspAtDriver::drain(uint32_t now)
 {
+    uart_.poll_rx();
     char c = 0;
-    while (uart_.getc(c)) {
+    for (;;) {
+        {
+            // Back-pressure: leave the bytes in the UART ring while the body ring is full.
+            // The HTTP process frees room in read_body(); the next service() resumes here.
+            IrqLock lock;
+            if (parser_.body_full()) break;
+        }
+        if (!uart_.getc(c)) break;
         {
             IrqLock lock;
             parser_.feed(static_cast<uint8_t>(c));
@@ -321,25 +366,34 @@ void EspAtDriver::drain(uint32_t now)
 
 void EspAtDriver::on_http_head(int conn_id, const HttpHead& head, void* ctx)
 {
-    static_cast<EspAtDriver*>(ctx)->queue_http(conn_id, head);
+    EspAtDriver& d = *static_cast<EspAtDriver*>(ctx);
+    // Runs inside the parser (interrupts locked). A body nobody will read must not stay held.
+    if (!d.queue_http(conn_id, head) && head.body_accepted) d.parser_.abort_body(conn_id);
 }
 
-void EspAtDriver::queue_http(int conn_id, const HttpHead& head)
+bool EspAtDriver::queue_http(int conn_id, const HttpHead& head)
 {
     const uint8_t next = static_cast<uint8_t>((http_head_ + 1u) % kHttpSlots);
-    if (next == http_tail_) return;   // queue full: the browser retries
+    if (next == http_tail_) return false;   // queue full: the client retries
     HttpPending& slot = http_q_[http_head_];
-    if (!EspAt::http_get_path(head.first_line.data(), static_cast<uint16_t>(head.first_line.size()),
-                              slot.path, sizeof slot.path)) {
-        return;
+    if (!EspAt::http_request_target(head.first_line.data(),
+                                    static_cast<uint16_t>(head.first_line.size()),
+                                    slot.method, sizeof slot.method,
+                                    slot.path, sizeof slot.path)) {
+        return false;
     }
     // Header values are optional; an absent one becomes an empty string.
     std::snprintf(slot.forwarded_host, sizeof slot.forwarded_host, "%.*s",
                   static_cast<int>(head.forwarded_host.size()), head.forwarded_host.data());
     std::snprintf(slot.real_ip, sizeof slot.real_ip, "%.*s", static_cast<int>(head.real_ip.size()),
                   head.real_ip.data());
-    slot.conn_id = conn_id;
-    http_head_   = next;
+    std::snprintf(slot.upload_token, sizeof slot.upload_token, "%.*s",
+                  static_cast<int>(head.upload_token.size()), head.upload_token.data());
+    slot.conn_id        = conn_id;
+    slot.content_length = head.content_length;
+    slot.body_accepted  = head.body_accepted;
+    http_head_          = next;
+    return true;
 }
 
 void EspAtDriver::capture_ip(etl::string_view line) noexcept
@@ -514,16 +568,13 @@ void EspAtDriver::step_done(bool ok, uint32_t now)
         case kBIp:
             if (ok && ip_[0] != '\0') {
                 LOG_INFO("esp", "WiFi joined, IP=%s", ip_);
-                if (uart_.baud() == kBaudDefault) {
-                    prev_baud_   = kBaudDefault;
-                    target_baud_ = kBaudFast;
-                    step_        = kBBaudSet;
-                } else if (uart_.baud() == kBaudFast) {
-                    prev_baud_   = kBaudFast;
-                    target_baud_ = kBaudUltra;
-                    step_        = kBBaudSet;
-                } else {
+                if (uart_.baud() == kBaudLink) {
                     step_ = kBMux;
+                } else {
+                    // From 115200 or from a left-over 921600: step down to the link rate.
+                    prev_baud_   = uart_.baud();
+                    target_baud_ = kBaudLink;
+                    step_        = kBBaudSet;
                 }
                 issue_step(now);
             } else if (++tries_ < kIpTries) {
@@ -545,13 +596,7 @@ void EspAtDriver::step_done(bool ok, uint32_t now)
         case kBBaudProbe:
             if (ok) {
                 LOG_INFO("esp", "UART switched to %lu baud", static_cast<unsigned long>(uart_.baud()));
-                if (uart_.baud() == kBaudFast) {
-                    prev_baud_   = kBaudFast;
-                    target_baud_ = kBaudUltra;
-                    step_        = kBBaudSet;
-                } else {
-                    step_ = kBMux;
-                }
+                step_ = kBMux;
                 issue_step(now);
             } else if (++tries_ < kProbeTries) {
                 retry_later(50, now);

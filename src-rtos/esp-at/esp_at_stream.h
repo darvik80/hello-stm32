@@ -64,12 +64,16 @@ public:
     bool open(const char* ssid, const char* pass, int port,
               char* ip, uint16_t ip_cap) override;
     bool receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info) override;
+    int  read_body(int conn_id, uint8_t* dst, size_t cap, uint32_t timeout_ms) override;
     bool respond(int conn_id, const char* status, const char* ctype,
                  const char* content_encoding, const char* body, uint32_t len) override;
+    bool respond_stream(int conn_id, const char* status, const char* ctype,
+                        const char* content_encoding, uint32_t len, BodyReader& body) override;
     uint32_t link_speed() const override { return driver_.baud(); }
 
 private:
     EspAtDriver& driver_;
+    uint8_t      stream_buf_[1024];   ///< One body chunk between the reader and CIPSEND.
 };
 
 #endif // ESP_AT_STREAM_H

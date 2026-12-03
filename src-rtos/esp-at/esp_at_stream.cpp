@@ -140,6 +140,11 @@ bool EspAtHttpTransport::receive(int& conn_id, char* path, uint16_t path_cap, Re
     return driver_.http_pop(conn_id, path, path_cap, info, kHttpWaitMs);
 }
 
+int EspAtHttpTransport::read_body(int conn_id, uint8_t* dst, size_t cap, uint32_t timeout_ms)
+{
+    return driver_.http_read_body(conn_id, dst, cap, timeout_ms);
+}
+
 bool EspAtHttpTransport::respond(int conn_id, const char* status, const char* ctype,
                                  const char* content_encoding, const char* body, uint32_t len)
 {
@@ -159,6 +164,48 @@ bool EspAtHttpTransport::respond(int conn_id, const char* status, const char* ct
                                reinterpret_cast<const uint8_t*>(body + off), chunk,
                                nullptr, 0);
         off += chunk;
+    }
+
+    driver_.http_close(conn_id);
+    return ok;
+}
+
+bool EspAtHttpTransport::respond_stream(int conn_id, const char* status, const char* ctype,
+                                        const char* content_encoding, uint32_t len,
+                                        BodyReader& body)
+{
+    static_assert(sizeof stream_buf_ == kHttpChunk, "stream chunk must match the CIPSEND limit");
+
+    char hdr[192];
+    const uint16_t hlen = EspAt::http_head(status, ctype, len, hdr, sizeof hdr, content_encoding);
+    if (hlen == 0) {
+        driver_.http_close(conn_id);
+        return false;
+    }
+
+    // The head leaves with the first chunk, as in respond(): one CIPSEND, not two.
+    // An empty body still sends the head on its own, once.
+    bool     ok     = true;
+    bool     headed = false;
+    uint32_t off    = 0;
+    while (ok && (off < len || !headed)) {
+        const uint32_t want = (len - off > kHttpChunk) ? kHttpChunk : len - off;
+        int n = 0;
+        if (want > 0) {
+            n = body.read(off, stream_buf_, want);
+            if (n <= 0) {                // the flash read failed or the file ended early
+                ok = false;
+                break;
+            }
+        }
+        if (!headed) {
+            ok = driver_.http_send(conn_id, reinterpret_cast<const uint8_t*>(hdr), hlen,
+                                   stream_buf_, static_cast<size_t>(n));
+            headed = true;
+        } else {
+            ok = driver_.http_send(conn_id, stream_buf_, static_cast<size_t>(n), nullptr, 0);
+        }
+        off += static_cast<uint32_t>(n);
     }
 
     driver_.http_close(conn_id);

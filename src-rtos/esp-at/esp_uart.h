@@ -10,7 +10,7 @@
 /**
  * @brief USART3 transport to the ESP32-C3 AT module with a selectable RX path.
  *
- * One instance drives USART3 on PC10 (TX) / PC11 (RX), AF7, 8N1. The line rate
+ * One instance drives USART3 on PB10 (TX) / PB11 (RX), AF7, 8N1. The line rate
  * starts at 115200 and can be changed at runtime with set_baud(), provided the
  * module on the other end is switched in step.
  *
@@ -43,7 +43,7 @@ public:
         }
     }
 
-    /** @brief Enable clocks, configure PC10/PC11, arm the selected RX path, and become the ISR target. */
+    /** @brief Enable clocks, configure PB10/PB11, arm the selected RX path, and become the ISR target. */
     void init();
 
     /** @brief Transmit @p len bytes; reception proceeds independently. */
@@ -58,6 +58,14 @@ public:
      * @return true when a byte was read, false when the buffer was empty.
      */
     bool getc(char& out);
+
+    /**
+     * @brief Sync the DMA receive ring with the stream position from the consumer side.
+     *
+     * Call before draining with getc() so a long unbroken burst cannot lap the ring
+     * between two IDLE interrupts. A no-op in Interrupt mode.
+     */
+    void poll_rx();
 
     /**
      * @brief Handle the USART3 interrupt.

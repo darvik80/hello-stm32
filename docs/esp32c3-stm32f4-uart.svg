@@ -47,8 +47,8 @@
 
     <g font-size="18" font-weight="600" fill="#0f172a">
       <text x="1098" y="256">3V3</text>
-      <text x="1098" y="346">PC10 — USART3_TX</text>
-      <text x="1098" y="436">PC11 — USART3_RX</text>
+      <text x="1098" y="346">PB10 — USART3_TX</text>
+      <text x="1098" y="436">PB11 — USART3_RX</text>
       <text x="1098" y="526">GND</text>
     </g>
     <g font-size="13" fill="#64748b">
@@ -66,20 +66,20 @@
       питание модуля — см. памятку
     </text>
 
-    <!-- TX: STM32 PC10 -> ESP GPIO20 -->
+    <!-- TX: STM32 PB10 -> ESP GPIO20 -->
     <line x1="420" y1="340" x2="1080" y2="340" stroke="#2563eb" stroke-width="3.5" marker-start="url(#arrowBlue)"/>
     <circle cx="420" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
     <circle cx="1080" cy="340" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2.5"/>
     <text x="750" y="328" text-anchor="middle" font-size="16" font-weight="700" fill="#2563eb">
-      PC10 → GPIO20  (STM32 TX → ESP RX)
+      PB10 → GPIO20  (STM32 TX → ESP RX)
     </text>
 
-    <!-- RX: ESP GPIO21 -> STM32 PC11 -->
+    <!-- RX: ESP GPIO21 -> STM32 PB11 -->
     <line x1="420" y1="430" x2="1080" y2="430" stroke="#16a34a" stroke-width="3.5" marker-end="url(#arrowGreen)"/>
     <circle cx="420" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
     <circle cx="1080" cy="430" r="6" fill="#ffffff" stroke="#16a34a" stroke-width="2.5"/>
     <text x="750" y="418" text-anchor="middle" font-size="16" font-weight="700" fill="#16a34a">
-      PC11 ← GPIO21  (ESP TX → STM32 RX)
+      PB11 ← GPIO21  (ESP TX → STM32 RX)
     </text>
 
     <!-- GND -->
@@ -102,7 +102,7 @@
       <text x="88" y="838">• STM32 не управляет RST/BOOT модуля: только UART,</text>
       <text x="104" y="862">прошивка модуля = ESP-AT (команды AT).</text>
 
-      <text x="790" y="724">• STM32-сторона: USART3 = PC10 (TX) / PC11 (RX), AF7.</text>
+      <text x="790" y="724">• STM32-сторона: USART3 = PB10 (TX) / PB11 (RX), AF7.</text>
       <text x="790" y="754">• ESP32-C3 по умолчанию: UART0 = GPIO21 (TX) / GPIO20 (RX).</text>
       <text x="790" y="784">• Питание: у Wi-Fi-модуля всплески до ~500 мА — корми от</text>
       <text x="806" y="808">своего USB или 3V3 с запасом; общий GND обязателен.</text>

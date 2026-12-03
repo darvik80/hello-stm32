@@ -2,6 +2,10 @@
 /**
  * @file web_router_test.cpp
  * @brief Host tests for the hardware-free HTTP routing (web/web_router.*).
+ *
+ * The site itself (index page, images) is a file on the flash volume and is tested
+ * with the static-file lookup. The router owns only the API, the LED routes, /ip,
+ * and the built-in 404 page.
  */
 #include <doctest.h>
 
@@ -10,10 +14,6 @@
 #include <initializer_list>
 
 #include "esp-at/esp_at.h"
-#include "web/assets/cat_broken_image.h"
-#include "web/assets/cat_image.h"
-#include "web/assets/favicon_image.h"
-#include "web/assets/index_page.h"
 #include "web/assets/not_found_page.h"
 #include "web/web_router.h"
 
@@ -64,16 +64,18 @@ TEST_CASE("apply maps each action onto the indicator state")
     CHECK(WebRouter::apply(Action::LedToggle, true) == false);
 }
 
-TEST_CASE("the index route serves the static page")
+TEST_CASE("the router owns the API, LED and IP routes and nothing else")
 {
-    const WebRouter::Response r = route("/");
-    CHECK(std::strcmp(r.status, "200 OK") == 0);
-    CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
-    CHECK(r.body == reinterpret_cast<const char*>(index_page::data));
-    CHECK(r.len == index_page::size);
-    CHECK(r.action == Action::None);
-    CHECK(is_gzip_html(r.body, r.len));
-    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
+    for (const char* path : { "/api/status", "/api/led/on", "/api/led/off", "/api/led/toggle",
+                              "/led/on", "/led/off", "/led/toggle", "/ip" }) {
+        CAPTURE(path);
+        CHECK(WebRouter::is_dynamic(path));
+    }
+    // The site and its files are answered from storage, never by the router.
+    for (const char* path : { "/", "/cat.jpg", "/favicon.ico", "/index.html", "/api" }) {
+        CAPTURE(path);
+        CHECK_FALSE(WebRouter::is_dynamic(path));
+    }
 }
 
 TEST_CASE("status route renders the gateway state as JSON")
@@ -130,17 +132,18 @@ TEST_CASE("api led routes report the state they leave behind")
     }
 }
 
-TEST_CASE("page led routes blink the indicator and re-serve the document")
+TEST_CASE("page led routes blink the indicator and send the browser back to the site")
 {
     const WebRouter::Response toggle = route("/led/toggle", false);
     CHECK(toggle.action == Action::LedToggle);
-    CHECK(toggle.body == reinterpret_cast<const char*>(index_page::data));
-    CHECK(toggle.len == index_page::size);
+    CHECK(std::strcmp(toggle.status, "200 OK") == 0);
     CHECK(std::strcmp(toggle.ctype, "text/html; charset=utf-8") == 0);
+    CHECK(toggle.content_encoding == nullptr);
+    CHECK(std::strstr(toggle.body, "url=/") != nullptr);
+    CHECK(toggle.len == std::strlen(toggle.body));
 
     CHECK(route("/led/on", false).action == Action::LedOn);
     CHECK(route("/led/off", true).action == Action::LedOff);
-    CHECK(route("/led/off", true).body == reinterpret_cast<const char*>(index_page::data));
 }
 
 TEST_CASE("ip route answers plain text")
@@ -154,35 +157,12 @@ TEST_CASE("ip route answers plain text")
     CHECK(r.len == 8);
 }
 
-TEST_CASE("static assets keep their binary framing")
+TEST_CASE("paths the router does not own serve the built-in 404 page and never touch the indicator")
 {
-    for (const char* path : { "/cat", "/cat.jpg" }) {
-        CAPTURE(path);
-        const WebRouter::Response r = route(path);
-        CHECK(std::strcmp(r.ctype, "image/jpeg") == 0);
-        CHECK(r.body == reinterpret_cast<const char*>(cat_image::data));
-        CHECK(r.len == cat_image::size);
-        CHECK(r.action == Action::None);
-        CHECK(static_cast<unsigned char>(r.body[0]) == 0xFF);   // JPEG SOI marker
-        CHECK(static_cast<unsigned char>(r.body[1]) == 0xD8);
-    }
-
-    for (const char* path : { "/favicon.ico", "/favicon.png" }) {
-        CAPTURE(path);
-        const WebRouter::Response r = route(path);
-        CHECK(std::strcmp(r.ctype, "image/x-icon") == 0);
-        CHECK(r.len == favicon_image::size);
-        CHECK(static_cast<unsigned char>(r.body[0]) == 0x00);   // ICO reserved field
-        CHECK(static_cast<unsigned char>(r.body[1]) == 0x00);
-        CHECK(static_cast<unsigned char>(r.body[2]) == 0x01);   // type 1 = icon
-        CHECK(static_cast<unsigned char>(r.body[3]) == 0x00);
-    }
-}
-
-TEST_CASE("unknown paths serve the 404 page and never touch the indicator")
-{
-    for (const char* path : { "", "/nope", "/led", "/api/led", "/api", "/CAT", "/cat/",
-                              "/favicon.ico?x=1", "/index.html", "//" }) {
+    // "/" and the site files are not routed here: without storage they are 404 too.
+    for (const char* path : { "", "/", "/nope", "/led", "/api/led", "/api", "/CAT", "/cat/",
+                              "/cat.jpg", "/favicon.ico", "/favicon.ico?x=1", "/index.html",
+                              "/led/toggle/", "//" }) {
         CAPTURE(path);
         const WebRouter::Response r = route(path, true);
         CHECK(std::strcmp(r.status, "404 Not Found") == 0);
@@ -190,23 +170,10 @@ TEST_CASE("unknown paths serve the 404 page and never touch the indicator")
         CHECK(r.body == reinterpret_cast<const char*>(not_found_page::data));
         CHECK(r.len == not_found_page::size);
         CHECK(is_gzip_html(r.body, r.len));
-    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
+        CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
         CHECK(r.action == Action::None);
         CHECK(WebRouter::apply(r.action, true) == true);
     }
-}
-
-TEST_CASE("the 404 illustration is served as JPEG")
-{
-    const WebRouter::Response r = route("/cat-broken");
-    CHECK(std::strcmp(r.status, "200 OK") == 0);
-    CHECK(std::strcmp(r.ctype, "image/jpeg") == 0);
-    CHECK(r.body == reinterpret_cast<const char*>(cat_broken_image::data));
-    CHECK(r.len == cat_broken_image::size);
-    CHECK(r.action == Action::None);
-    CHECK(static_cast<unsigned char>(r.body[0]) == 0xFF);   // JPEG SOI marker
-    CHECK(static_cast<unsigned char>(r.body[1]) == 0xD8);
-    CHECK(r.len > 1000);
 }
 
 TEST_CASE("the SSID cannot break out of its JSON field")

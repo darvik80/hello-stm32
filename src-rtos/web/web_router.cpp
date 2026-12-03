@@ -2,22 +2,23 @@
 
 #include <cstring>
 
-#include "web/assets/cat_broken_image.h"
-#include "web/assets/cat_image.h"
-#include "web/assets/favicon_image.h"
-#include "web/assets/index_page.h"
 #include "web/assets/not_found_page.h"
 
 namespace {
 
-constexpr const char kOk[]      = "200 OK";
-constexpr const char kError[]   = "500 Internal Server Error";
-constexpr const char kNotFound[] = "404 Not Found";
-constexpr const char kHtmlType[] = "text/html; charset=utf-8";
-constexpr const char kGzip[] = "gzip";
-constexpr const char kJsonType[] = "application/json";
-constexpr const char kTextType[] = "text/plain; charset=utf-8";
-constexpr const char kTooSmall[] = "status buffer too small";
+constexpr const char kOk[]        = "200 OK";
+constexpr const char kError[]     = "500 Internal Server Error";
+constexpr const char kNotFound[]  = "404 Not Found";
+constexpr const char kHtmlType[]  = "text/html; charset=utf-8";
+constexpr const char kGzip[]      = "gzip";
+constexpr const char kJsonType[]  = "application/json";
+constexpr const char kTextType[]  = "text/plain; charset=utf-8";
+constexpr const char kTooSmall[]  = "status buffer too small";
+
+/// Answer of the page-led routes. The page itself is a file on the flash volume now,
+/// so the browser is sent back to it; the indicator has already changed.
+constexpr const char kReloadPage[] =
+    "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=\"0;url=/\">";
 
 /**
  * @brief Appending byte cursor over a caller-provided buffer.
@@ -93,12 +94,6 @@ void write_status(Sink& s, const char* ssid, const char* ip, uint32_t uart_baud,
     s.ch('}');
 }
 
-WebRouter::Response page(WebRouter::Action action)
-{
-    return { action, kOk, kHtmlType, reinterpret_cast<const char*>(index_page::data),
-             static_cast<uint32_t>(index_page::size), kGzip };
-}
-
 WebRouter::Response json(WebRouter::Action action, bool led, const char* ssid, const char* ip,
                          uint32_t uart_baud, char* scratch, uint16_t scratch_cap)
 {
@@ -112,6 +107,34 @@ WebRouter::Response json(WebRouter::Action action, bool led, const char* ssid, c
         return { action, kError, kTextType, kTooSmall,
                  static_cast<uint32_t>(sizeof kTooSmall) - 1 };
     return { action, kOk, kJsonType, scratch, s.term() };
+}
+
+enum class Target : uint8_t { Json, Reload, Ip };
+
+struct Route {
+    const char*       path;
+    Target            target;
+    WebRouter::Action action;
+};
+
+constexpr Route kRoutes[] = {
+    { "/api/status",     Target::Json,   WebRouter::Action::None       },
+    { "/api/led/toggle", Target::Json,   WebRouter::Action::LedToggle },
+    { "/api/led/on",     Target::Json,   WebRouter::Action::LedOn     },
+    { "/api/led/off",    Target::Json,   WebRouter::Action::LedOff    },
+    { "/led/toggle",     Target::Reload, WebRouter::Action::LedToggle },
+    { "/led/on",         Target::Reload, WebRouter::Action::LedOn     },
+    { "/led/off",        Target::Reload, WebRouter::Action::LedOff    },
+    { "/ip",             Target::Ip,     WebRouter::Action::None      },
+};
+
+const Route* find_route(const char* path)
+{
+    for (const Route& r : kRoutes) {
+        if (std::strcmp(path, r.path) == 0)
+            return &r;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -128,61 +151,33 @@ bool WebRouter::apply(Action action, bool now)
     return now;
 }
 
+bool WebRouter::is_dynamic(const char* path)
+{
+    return find_route(path) != nullptr;
+}
+
 WebRouter::Response WebRouter::dispatch(const char* path, bool led_now, const char* ssid,
                                         const char* ip, uint32_t uart_baud,
                                         char* scratch, uint16_t scratch_cap)
 {
-    Action action = Action::None;
-    enum class Target : uint8_t { Page, Json, Ip, Cat, CatBroken, Icon } target = Target::Page;
-
-    if (std::strcmp(path, "/") == 0)
-        target = Target::Page;
-    else if (std::strcmp(path, "/api/status") == 0)
-        target = Target::Json;
-    else if (std::strcmp(path, "/api/led/toggle") == 0)
-        { action = Action::LedToggle; target = Target::Json; }
-    else if (std::strcmp(path, "/api/led/on") == 0)
-        { action = Action::LedOn;     target = Target::Json; }
-    else if (std::strcmp(path, "/api/led/off") == 0)
-        { action = Action::LedOff;    target = Target::Json; }
-    else if (std::strcmp(path, "/led/toggle") == 0)
-        { action = Action::LedToggle; target = Target::Page; }
-    else if (std::strcmp(path, "/led/on") == 0)
-        { action = Action::LedOn;     target = Target::Page; }
-    else if (std::strcmp(path, "/led/off") == 0)
-        { action = Action::LedOff;    target = Target::Page; }
-    else if (std::strcmp(path, "/ip") == 0)
-        target = Target::Ip;
-    else if (std::strcmp(path, "/cat") == 0 || std::strcmp(path, "/cat.jpg") == 0)
-        target = Target::Cat;
-    else if (std::strcmp(path, "/cat-broken") == 0)
-        target = Target::CatBroken;
-    else if (std::strcmp(path, "/favicon.ico") == 0 || std::strcmp(path, "/favicon.png") == 0)
-        target = Target::Icon;
-    else
+    const Route* route = find_route(path);
+    if (!route)
         return { Action::None, kNotFound, kHtmlType,
                  reinterpret_cast<const char*>(not_found_page::data),
                  static_cast<uint32_t>(not_found_page::size), kGzip };
 
-    if (target == Target::Json)
-        return json(action, apply(action, led_now), ssid, ip, uart_baud,
-                    scratch, scratch_cap);
-    if (target == Target::Page)
-        return page(action);
-
-    // Static or read-only routes never change the indicator.
-    if (target == Target::Ip)
-        return { Action::None, kOk, kTextType, ip,
-                 static_cast<uint32_t>(std::strlen(ip)) };
-    if (target == Target::Cat)
-        return { Action::None, kOk, "image/jpeg",
-                 reinterpret_cast<const char*>(cat_image::data),
-                 static_cast<uint32_t>(cat_image::size) };
-    if (target == Target::CatBroken)
-        return { Action::None, kOk, "image/jpeg",
-                 reinterpret_cast<const char*>(cat_broken_image::data),
-                 static_cast<uint32_t>(cat_broken_image::size) };
-    return { Action::None, kOk, "image/x-icon",
-             reinterpret_cast<const char*>(favicon_image::data),
-             static_cast<uint32_t>(favicon_image::size) };
+    switch (route->target)
+    {
+        case Target::Json:
+            return json(route->action, apply(route->action, led_now), ssid, ip, uart_baud,
+                        scratch, scratch_cap);
+        case Target::Reload:
+            return { route->action, kOk, kHtmlType, kReloadPage,
+                     static_cast<uint32_t>(sizeof kReloadPage) - 1 };
+        case Target::Ip:
+            return { Action::None, kOk, kTextType, ip,
+                     static_cast<uint32_t>(std::strlen(ip)) };
+    }
+    return { Action::None, kError, kTextType, kTooSmall,
+             static_cast<uint32_t>(sizeof kTooSmall) - 1 };
 }

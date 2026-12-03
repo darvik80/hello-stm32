@@ -21,12 +21,14 @@
 
 | Линия | Пин STM32 | Режим | Назначение |
 | --- | --- | --- | --- |
-| `USART3_TX` | PC10 | AF7, VeryHigh | команды и данные к ESP32-C3 |
-| `USART3_RX` | PC11 | AF7, VeryHigh, pull-up | ответы, `+IPD`, `CONNECT` |
+| `USART3_TX` | PB10 | AF7, VeryHigh | команды и данные к ESP32-C3 |
+| `USART3_RX` | PB11 | AF7, VeryHigh, pull-up | ответы, `+IPD`, `CONNECT` |
 | `USART2_TX` | PA2 | AF7 | консоль, 115200 8N1 |
 | `USART2_RX` | PA3 | AF7, pull-up | консоль (вход) |
 | D2 (web) | PA1 | выход, sink | светодиод веб-сервера, активный низкий |
 | PD12 | PD12 | выход | heartbeat (мигает раз в 500 мс) |
+| W25Q16 CS | PA15 | выход | выбор кристалла внешней флеш-памяти 2 МБ (U3); на плате подтверждено измерением (JEDEC EF 40 15), на схеме в PDF указан PB0 |
+| W25Q16 SCK / MISO / MOSI | PB3 / PB4 / PB5 | AF5 (SPI1), MISO pull-up | SPI1 с ремапом, см. `src-rtos/storage/w25q16.*` |
 
 Плата — DevEBox STM32F4XX M (STM32F407VET6). Пользовательский светодиод один —
 D2 на PA1.
@@ -35,7 +37,9 @@ D2 на PA1.
 
 ![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
 
-* Перекрёстное подключение: PC10 (TX) → GPIO20 (RX модуля), PC11 (RX) ← GPIO21 (TX модуля).
+* Перекрёстное подключение: PB10 (TX) → GPIO20 (RX модуля), PB11 (RX) ← GPIO21 (TX модуля).
+  На плате эти линии выведены на разъём J2 (контакты 44 и 45 по схеме; проверяйте по маркировке).
+  PC10/PC11 не используются: на них висит microSD (SDIO D2/D3).
 * Общий GND обязателен. Питание модуля должно выдерживать всплески WiFi до ~500 мА.
 * Прошивка не управляет линиями RST и BOOT модуля: связь только по UART.
 * Поддерживается только WiFi 2.4 ГГц.
@@ -45,7 +49,7 @@ D2 на PA1.
 ![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.svg)
 
 Минимум — GND, SWDIO (PA13), SWCLK (PA14). NRST нужен для «connect under reset».
-SWO (PB3) используется только для trace.
+SWO (PB3) не используется: линия занята SPI1 для W25Q16.
 
 ## Программная архитектура
 
@@ -305,6 +309,7 @@ busy, если текущий процесс не `prIDLE`. Время обра�
 | Модуль | Источник |
 | --- | --- |
 | `app` | старт системы, описание процессов, режим приёма USART3 |
+| `flash` | проверка JEDEC ID внешней W25Q16 на старте |
 | `esp` | драйвер ESP-AT: bring-up, WiFi, скорость линии, ошибки команд |
 | `http` | веб-сервер: обслуженные запросы, ошибки отправки |
 | `iot` | MQTT/IoT: подключение, RPC, атрибуты, перезапуск |
@@ -340,6 +345,7 @@ hello-stm32f4/
 │   ├── coap/                   # CoAP RFC 7252 + Observe RFC 7641: кодек, клиент, типы
 │   ├── tls/                    # DTLS 1.2 PSK (DtlsPskStream, mbedtls_config.h, RNG/пул порт)
 │   ├── iot/                    # Cogitor IoT: IotMqttClient, IotCoapClient, JSON, RPC, NTP, метрики, логи
+│   ├── storage/                # w25q16.* — внешняя SPI-флеш W25Q16 (SPI1): идентификация
 │   ├── service/                # LedService, BlinkService
 │   ├── utils/                  # rx_ring.h, dma_rx_ring.h
 │   ├── web/                    # web_server.*, web_router.*, assets/ (страницы в gzip, см. «Веб-страницы»)
@@ -570,8 +576,8 @@ ctest --preset host-local
 описание железа:
 
 ```cpp
-constexpr Pin kPinTx{Pin::Port::C, 10};                 // USART3_TX
-constexpr Pin kPinRx{Pin::Port::C, 11};                 // USART3_RX
+constexpr Pin kPinTx{Pin::Port::B, 10};                 // USART3_TX
+constexpr Pin kPinRx{Pin::Port::B, 11};                 // USART3_RX
 constexpr Uart kUart{Uart::Instance::Usart3, 42'000'000u};  // APB1
 
 kPinTx.configure_af(7, Pin::Speed::VeryHigh);

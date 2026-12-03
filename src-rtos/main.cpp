@@ -47,6 +47,12 @@
 #include "log.h"
 #include "service/blink_service.h"
 #include "service/led_service.h"
+#include "applet/applet_host.h"
+#include "applet/applet_loader.h"
+#include "storage/card_fs.h"
+#include "storage/flash_fs.h"
+#include "storage/sd_card.h"
+#include "storage/w25q16.h"
 #include "web/web_server.h"
 
 extern "C" {
@@ -116,6 +122,11 @@ const cogitor::iot::RpcParamDef kLedRpcParams[] = {
     cogitor::iot::rpc_str("action", true, "toggle"),
 };
 
+const cogitor::iot::RpcParamDef kAppRpcParams[] = {
+    cogitor::iot::rpc_str("action", true, "status"),
+    cogitor::iot::rpc_str("name", false, ""),
+};
+
 void on_led_rpc(cogitor::iot::IotClient& iot,
                 etl::string_view request_id,
                 const cogitor::iot::RpcParams& params,
@@ -139,6 +150,16 @@ void on_led_rpc(cogitor::iot::IotClient& iot,
              static_cast<int>(act.size()), act.data(), on ? "on" : "off");
     iot.respond_rpc(request_id, 0, "ok", on ? R"({"led":true})" : R"({"led":false})");
 }
+
+//------------------------------------------------------------------------------
+// Applet control. The "app" RPC and the desired attribute "apps" both start and
+// stop applets from flash; the set that runs is saved so it returns after a reboot.
+// Their bodies are below, once the IoT client exists.
+//------------------------------------------------------------------------------
+void on_app_rpc(cogitor::iot::IotClient& iot,
+                etl::string_view request_id,
+                const cogitor::iot::RpcParams& params,
+                void*);
 
 //------------------------------------------------------------------------------
 // RAM accounting.
@@ -210,6 +231,7 @@ void do_reboot()
 }
 
 void forward_log_to_iot(uint32_t ts_ms, LogLevel level, const char* module, const char* msg);
+void apply_desired_apps(etl::string_view obj);
 
 DeviceConfig g_device_cfg{};
 bool         g_report_cfg_pending = false;
@@ -251,6 +273,8 @@ void handle_desired_json(etl::string_view payload)
         !nested.empty() && nested.front() == '{') {
         obj = nested;
     }
+
+    apply_desired_apps(obj);
 
     DeviceConfig next = g_device_cfg;
     bool         seen = false;
@@ -313,6 +337,8 @@ EspUart                    g_esp_uart(kEspRxStrategy);
 EspAtDriver                g_esp_driver(g_esp_uart, esp_rx_event);
 EspAtHttpTransport         g_web_transport(g_esp_driver);
 WebServer                  g_web_server(g_web_transport, g_led_web);
+
+applet::Loader             g_applets;   // applets run from /flash/apps/, see applet/applet_loader.h
 #if IOT_TRANSPORT == IOT_TRANSPORT_COAP
 EspAtUdpStream             g_coap_stream(g_esp_driver);
 #if IOT_COAP_DTLS_VALUE
@@ -361,6 +387,112 @@ void report_log_config()
     }
 }
 
+/// Reported attribute "apps" (the same JSON the "app" RPC returns).
+void report_apps()
+{
+    char buf[128];
+    if (g_applets.status_json(buf, sizeof buf)) {
+        g_iot_client.publish_attributes(etl::string_view(buf));
+    }
+}
+
+/// Copy an applet name from an RPC or attribute string into a NUL-terminated buffer.
+bool copy_applet_name(etl::string_view in, char* out, size_t cap) noexcept
+{
+    if (in.empty() || in.size() >= cap) return false;
+    for (size_t i = 0; i < in.size(); ++i) out[i] = in[i];
+    out[in.size()] = '\0';
+    return true;
+}
+
+/**
+ * @brief Desired attribute "apps": {"site":"running","store":"stopped"}.
+ *
+ * Only the names present are changed. A change is saved to flash and reported back.
+ */
+void apply_desired_apps(etl::string_view obj)
+{
+    etl::string_view apps;
+    if (!cogitor::iot::json_find_raw(obj, "apps", apps) || apps.empty() || apps.front() != '{')
+        return;
+
+    bool changed = false;
+    for (uint8_t i = 0; i < applet::Loader::kSlots; ++i) {
+        const char* name = g_applets.name_at(i);
+        etl::string_view want;
+        if (!cogitor::iot::json_get_string(apps, name, want))
+            continue;
+
+        const bool running = g_applets.state(name) == applet::SlotState::Running;
+        char err[48];
+        if (want == "running" && !running) {
+            if (g_applets.start(name, err, sizeof err)) changed = true;
+            else LOG_WARN("iot", "desired apps: %s not started: %s", name, err);
+        } else if (want == "stopped" && running) {
+            if (g_applets.stop(name, err, sizeof err)) changed = true;
+            else LOG_WARN("iot", "desired apps: %s not stopped: %s", name, err);
+        }
+    }
+
+    if (changed) {
+        g_applets.save_autostart();
+        report_apps();
+    }
+}
+
+/**
+ * @brief RPC "app": action=start|stop|status, name=site|store.
+ *
+ * Replies with the status JSON. start/stop persist the running set to flash.
+ */
+void on_app_rpc(cogitor::iot::IotClient& iot,
+                etl::string_view request_id,
+                const cogitor::iot::RpcParams& params,
+                void*)
+{
+    etl::string_view action("status");
+    etl::string_view name_sv;
+    params.get("action", action);
+    params.get("name", name_sv);
+
+    char buf[128];
+    if (action == "status") {
+        if (!g_applets.status_json(buf, sizeof buf)) {
+            iot.respond_rpc(request_id, 500, "status too long");
+            return;
+        }
+        iot.respond_rpc(request_id, 0, "ok", etl::string_view(buf));
+        return;
+    }
+
+    if (action != "start" && action != "stop") {
+        iot.respond_rpc(request_id, 400, "invalid action (use start|stop|status)");
+        return;
+    }
+
+    char name[16];
+    if (!copy_applet_name(name_sv, name, sizeof name) || !g_applets.known(name)) {
+        iot.respond_rpc(request_id, 400, "unknown applet (use site|store)");
+        return;
+    }
+
+    char err[48];
+    const bool ok = (action == "start") ? g_applets.start(name, err, sizeof err)
+                                        : g_applets.stop(name, err, sizeof err);
+    if (!ok) {
+        iot.respond_rpc(request_id, 409, err);
+        return;
+    }
+
+    g_applets.save_autostart();
+    report_apps();
+    if (!g_applets.status_json(buf, sizeof buf)) {
+        iot.respond_rpc(request_id, 500, "status too long");
+        return;
+    }
+    iot.respond_rpc(request_id, 0, "ok", etl::string_view(buf));
+}
+
 void on_ntp_response(const cogitor::iot::NtpResponse& res)
 {
     const uint32_t now = rtos_now_ms();
@@ -368,6 +500,135 @@ void on_ntp_response(const cogitor::iot::NtpResponse& res)
         const long long epoch_s = static_cast<long long>(g_iot_ntp.epoch_ms(now) / 1000);
         LOG_INFO("iot", "NTP synced: rtt=%ld ms, epoch=%lld s",
                  static_cast<long>(g_iot_ntp.last_rtt_ms()), epoch_s);
+    }
+}
+
+} // namespace
+
+namespace {
+
+// Bring-up check of the on-board W25Q16 (SPI1). Runs before the scheduler starts,
+// like the startup lines above, so it logs without an RTOS context.
+void probe_w25q16()
+{
+    w25q16::init();
+    w25q16::release_power_down();
+
+    w25q16::JedecId id{};
+    const bool id_ok = w25q16::read_jedec_id(id);
+    uint8_t dev_mfr = 0, dev_id = 0, sr1 = 0;
+    const bool dev_ok = w25q16::read_device_id(dev_mfr, dev_id);
+    const bool sr_ok  = w25q16::read_status1(sr1);
+
+    if (!id_ok) {
+        LOG_WARN("flash", "W25Q16: SPI transfer timed out (CS=PA15, SCK=PB3)");
+        return;
+    }
+    LOG_INFO("flash", "W25Q16 probe: JEDEC %02X %02X %02X, device %02X %02X, SR1 %02X",
+             id.manufacturer, id.memory_type, id.capacity,
+             dev_ok ? dev_mfr : 0, dev_ok ? dev_id : 0, sr_ok ? sr1 : 0);
+
+    if (id.manufacturer == w25q16::kExpectedId.manufacturer &&
+        id.memory_type  == w25q16::kExpectedId.memory_type &&
+        id.capacity     == w25q16::kExpectedId.capacity) {
+        LOG_INFO("flash", "W25Q16 found (2 MiB)");
+    } else if (id.manufacturer == 0xFF && id.memory_type == 0xFF && id.capacity == 0xFF) {
+        LOG_WARN("flash", "W25Q16 silent: MISO stays high. Check CS (PA15), SO (PB4), VCC");
+    } else {
+        LOG_WARN("flash", "W25Q16: unexpected JEDEC, expected EF 40 15");
+    }
+}
+
+// microSD bring-up: mounts LittleFS on the whole card (formats only a blank card),
+// then keeps a boot counter in boot.txt. The counter rising across power cycles
+// shows the data survives a reset. Runs before the scheduler starts.
+void probe_card_fs()
+{
+    sdcard::CardInfo card{};
+    const cardfs::Result r = cardfs::mount_or_format_blank(card);
+
+    if (r == cardfs::Result::NoCard) {
+        LOG_WARN("fs", "microSD: init failed at %s", sdcard::last_error());
+        return;
+    }
+    if (card.sectors != 0) {
+        LOG_INFO("sd", "microSD: %s, %lu MiB, CID mfr %02X product %.5s serial %08lX",
+                 card.type == sdcard::CardType::SdHc ? "SDHC/SDXC" : "SD (byte addressed)",
+                 static_cast<unsigned long>(card.sectors / 2048u),
+                 card.manufacturer, card.product, static_cast<unsigned long>(card.serial));
+    }
+    switch (r) {
+        case cardfs::Result::Mounted:
+            LOG_INFO("fs", "LittleFS mounted on microSD");
+            break;
+        case cardfs::Result::Formatted:
+            LOG_INFO("fs", "blank card: LittleFS formatted and mounted");
+            break;
+        case cardfs::Result::ForeignData:
+            LOG_WARN("fs", "card holds other data (sector 0 has 0x55AA), not formatted; format it explicitly");
+            return;
+        case cardfs::Result::Failed:
+            LOG_WARN("fs", "LittleFS mount/format failed at %s", sdcard::last_error());
+            return;
+        case cardfs::Result::NoCard:
+            return;
+    }
+
+    uint32_t used = 0, total = 0;
+    if (cardfs::usage(used, total))
+        LOG_INFO("fs", "blocks used %lu of %lu (4 KiB each)",
+                 static_cast<unsigned long>(used), static_cast<unsigned long>(total));
+
+    char buf[32] = {};
+    uint32_t len = 0;
+    unsigned boots = 0;
+    if (cardfs::read_file("boot.txt", buf, sizeof buf - 1, len))
+        std::sscanf(buf, "boots %u", &boots);
+    ++boots;
+
+    char out[32];
+    const int n = std::snprintf(out, sizeof out, "boots %u\n", boots);
+    if (n > 0 && cardfs::write_file("boot.txt", out, static_cast<uint32_t>(n)))
+        LOG_INFO("fs", "boot counter %u (boot.txt)", boots);
+    else
+        LOG_WARN("fs", "boot counter: write failed");
+}
+
+// On-board W25Q16 as a second LittleFS volume (applets, configuration). Mounts only
+// after the chip answered its JEDEC ID, so a missing chip is not formatted.
+void probe_flash_fs()
+{
+    w25q16::JedecId id{};
+    const bool answered = w25q16::read_jedec_id(id);
+    const bool genuine  = answered &&
+                          id.manufacturer == w25q16::kExpectedId.manufacturer &&
+                          id.memory_type  == w25q16::kExpectedId.memory_type &&
+                          id.capacity     == w25q16::kExpectedId.capacity;
+    if (!genuine) {
+        LOG_WARN("flash", "volume skipped: W25Q16 did not answer its JEDEC ID");
+        return;
+    }
+
+    const LfsVolume::Result result = flashfs::mount_or_format();
+    if (result == LfsVolume::Result::Mounted || result == LfsVolume::Result::Formatted) {
+        uint32_t used = 0, total = 0;
+        flashfs::usage(used, total);
+        LOG_INFO("flash", "%s: %lu of %lu blocks used (4 KiB each)",
+                 result == LfsVolume::Result::Formatted ? "blank W25Q16 formatted as /flash/"
+                                                        : "volume mounted at /flash/",
+                 static_cast<unsigned long>(used), static_cast<unsigned long>(total));
+        return;
+    }
+    switch (result) {
+    case LfsVolume::Result::Mounted:
+    case LfsVolume::Result::Formatted:
+        break;
+    case LfsVolume::Result::ForeignData:
+        LOG_WARN("flash", "W25Q16 holds other data, not formatted; POST /flash/format?confirm=ERASE erases it");
+        break;
+    case LfsVolume::Result::Failed:
+        LOG_WARN("flash", "W25Q16 volume failed to mount");
+        break;
     }
 }
 
@@ -393,6 +654,12 @@ int main()
              g_device_cfg.logs_enabled ? "on" : "off",
              log_level_str(g_device_cfg.log_level),
              from_flash ? "flash" : "default");
+
+    probe_w25q16();
+    probe_card_fs();
+    probe_flash_fs();
+    applet_host::bind(g_web_transport);
+    g_web_server.set_dispatch(&g_applets);
 
     // Mark the free SRAM below main's frame for ISR stack-depth tracking. main() never
     // returns, so its frame (above the current SP) stays put. Interrupts are masked and
@@ -444,6 +711,7 @@ namespace OS {
     template <>
     OS_PROCESS void TProcHttp::exec()
     {
+        g_applets.load_autostart();   // the applets that were running before the last reboot
         g_web_server.run(kWifiSsid, kWifiPass, kServerPort);   // bring-up, then serves forever
     }
 
@@ -453,6 +721,8 @@ namespace OS {
         cogitor::iot::register_reboot_rpc(g_iot_client, do_reboot);
         g_iot_client.rpc().add("led", kLedRpcParams, on_led_rpc, nullptr,
                                "Control board LED (on/off/toggle/status)");
+        g_iot_client.rpc().add("app", kAppRpcParams, on_app_rpc, nullptr,
+                               "Start/stop an applet from flash (action=start|stop|status, name=site|store)");
         g_iot_client.set_attribute_update_callback(
             cogitor::iot::AttributeUpdateCallback::create<on_attr_update>());
         g_iot_client.set_attribute_response_callback(
@@ -494,6 +764,7 @@ namespace OS {
                         cogitor::iot::publish_device_info_and_request_desired(
                             g_iot_client, kDeviceInfo);
                         report_log_config();
+                        report_apps();
                         g_iot_ntp.reset();
                         g_iot_ntp.request_now(g_iot_client, rtos_now_ms());
                         g_iot_metrics.reset(rtos_now_ms());

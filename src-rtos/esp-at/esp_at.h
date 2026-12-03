@@ -137,15 +137,30 @@ public:
                               const char* content_encoding = nullptr);
 
     /**
-     * @brief Extract the target path from an HTTP request line.
+     * @brief Extract the method and target path from an HTTP request line.
      *
-     * Recognises only "GET <path> HTTP/..." ; other methods fail. The path is
-     * copied NUL-terminated, truncated to fit, without query-string stripping.
+     * Recognises "GET", "PUT" and "POST" followed by "<path> HTTP/..."; other methods
+     * fail. The method is copied NUL-terminated (needs 5 bytes for "POST").
+     * The path is copied NUL-terminated, truncated to fit, without query-string
+     * stripping.
      *
-     * @param[in]  data     Bytes of the request line.
-     * @param[in]  len      Number of valid bytes at @p data.
-     * @param[out] out      Destination for the path.
-     * @param[in]  out_cap  Capacity of @p out.
+     * @param[in]  data        Bytes of the request line.
+     * @param[in]  len         Number of valid bytes at @p data.
+     * @param[out] method      Destination for the method.
+     * @param[in]  method_cap  Capacity of @p method.
+     * @param[out] out         Destination for the path.
+     * @param[in]  out_cap     Capacity of @p out.
+     * @return true when the line is a served method and a path was extracted.
+     */
+    static bool http_request_target(const char* data, uint16_t len,
+                                    char* method, uint16_t method_cap,
+                                    char* out, uint16_t out_cap);
+
+    /**
+     * @brief Extract the target path from a GET request line.
+     *
+     * Same as http_request_target() but accepts only GET.
+     *
      * @return true when the line is a GET and a path was extracted.
      */
     static bool http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap);

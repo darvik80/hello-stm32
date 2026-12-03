@@ -37,6 +37,7 @@ public:
     static constexpr uint8_t kPathCap    = 64;
     static constexpr uint8_t kHostCap    = 64;
     static constexpr uint8_t kInfoCap    = 64;   ///< Stored length of each HTTP header value.
+    static constexpr uint8_t kMethodCap  = 8;    ///< Stored length of the request method.
     static constexpr uint16_t kCmdCap    = 192;
 
     enum class Kind : uint8_t { None, Bringup, MqttOpen, Command, Send };
@@ -122,10 +123,20 @@ public:
 
     /**
      * @brief Wait up to @p timeout_ms for an HTTP request; fills @p conn_id, @p path and,
-     *        when @p info is non-null, the request's X-Forwarded-Host and X-Real-IP values.
+     *        when @p info is non-null, the method, proxy headers, upload token,
+     *        Content-Length and whether the body is held for http_read_body().
      */
     bool http_pop(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info,
                   uint32_t timeout_ms);
+
+    /**
+     * @brief Read the next body bytes of the accepted request on @p conn_id.
+     *
+     * Waits up to @p timeout_ms for at least one byte when the body is not complete.
+     * @return bytes copied (> 0); 0 when the body is complete; -1 on timeout or when
+     *         no body is held for @p conn_id.
+     */
+    int http_read_body(int conn_id, uint8_t* dst, size_t cap, uint32_t timeout_ms);
 
     /** @brief true after a successful bringup(). */
     bool ready() const noexcept { return ready_; }
@@ -153,7 +164,7 @@ private:
     void finish(bool ok);
     void prepare_step();
     void write_cmd(const char* text);
-    void queue_http(int conn_id, const HttpHead& head);
+    bool queue_http(int conn_id, const HttpHead& head);
     void capture_ip(etl::string_view line) noexcept;
 
     bool submit(Request& r);
@@ -163,6 +174,7 @@ private:
     OS::TEventFlag& wake_;
     OS::TEventFlag  mqtt_ev_;
     OS::TEventFlag  http_ev_;
+    OS::TEventFlag  body_ev_;
     EspAtIpdParser  parser_;
 
     Request*        queue_[kQueueSlots] = {};
@@ -185,10 +197,14 @@ private:
     char            ip_[24]      = "0.0.0.0";
 
     struct HttpPending {
-        int  conn_id = -1;
-        char path[kPathCap] = {};
-        char forwarded_host[kInfoCap] = {};
-        char real_ip[kInfoCap]        = {};
+        int      conn_id = -1;
+        char     method[kMethodCap] = {};
+        char     path[kPathCap] = {};
+        char     forwarded_host[kInfoCap] = {};
+        char     real_ip[kInfoCap]        = {};
+        char     upload_token[kInfoCap]   = {};
+        uint32_t content_length = 0;
+        bool     body_accepted  = false;
     };
     HttpPending     http_q_[kHttpSlots] = {};
     uint8_t         http_head_ = 0;

@@ -3,17 +3,18 @@
  * @file web_server_test.cpp
  * @brief Host tests for the WebServer request cycle over a scripted transport.
  *
- * WebTransport and Led are the two seams the server depends on, so a fake of each
- * drives a full request/response cycle - including the LED side effect - without
- * a radio, a board or the RTOS.
+ * WebTransport, Led and applet::Dispatch are the seams the server depends on, so
+ * fakes of each drive full request/response cycles - including the LED side effect
+ * and the hand-off to applets - without a radio, a board or the RTOS. The applets
+ * themselves are tested in applet_site_test.cpp and applet_store_test.cpp.
  */
 #include <doctest.h>
 
 #include <cstring>
 
+#include "applet/applet_dispatch.h"
 #include "led.h"
 #include "log_stub.h"
-#include "web/assets/index_page.h"
 #include "web/assets/not_found_page.h"
 #include "web/web_server.h"
 #include "web_transport.h"
@@ -27,12 +28,12 @@ constexpr int kLogged   = 8;   ///< Replies a fake transport will remember.
 class FakeTransport final : public WebTransport {
 public:
     struct Reply {
-        int         id;
-        const char* status;
-        const char* ctype;
-        const char* content_encoding;
-        uint32_t    len;
-        char        snippet[64];   ///< Head of the body, for generated payloads.
+        int         id = 0;
+        const char* status = "";
+        const char* ctype = "";
+        const char* content_encoding = nullptr;
+        uint32_t    len = 0;
+        char        snippet[64] = {};   ///< Head of the body, for generated payloads.
     };
 
     bool open_result    = true;
@@ -40,9 +41,12 @@ public:
     uint32_t speed      = 460800;
 
     /// Queue one request that the next receive() hands out on @p conn_id.
-    void expect(const char* path, int conn_id, const RequestInfo& info = RequestInfo{})
+    /// A request without a method is a GET, as the real transport reports it.
+    void expect(const char* path, int conn_id, RequestInfo info = RequestInfo{})
     {
         REQUIRE(scripted_ < kScripted);
+        if (info.method[0] == '\0')
+            std::strcpy(info.method, "GET");
         paths_[scripted_] = path;
         ids_[scripted_]   = conn_id;
         infos_[scripted_] = info;
@@ -58,6 +62,12 @@ public:
         std::strncpy(ip, "192.168.1.21", ip_cap);
         ip[ip_cap - 1] = '\0';
         return open_result;
+    }
+
+    int read_body(int, uint8_t*, size_t, uint32_t) override
+    {
+        ++body_reads_;
+        return 0;
     }
 
     bool receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info) override
@@ -88,7 +98,14 @@ public:
         return respond_result;
     }
 
+    bool respond_stream(int, const char*, const char*, const char*, uint32_t, BodyReader&) override
+    {
+        return false;   // the server itself never streams; applets do
+    }
+
     uint32_t link_speed() const override { return speed; }
+
+    int body_reads() const { return body_reads_; }
 
 private:
     const char* paths_[kScripted] = {};
@@ -99,6 +116,7 @@ private:
     int         popped_   = 0;
     int         logged_   = 0;
     int         opens_    = 0;
+    int         body_reads_ = 0;
 };
 
 /// Indicator that only remembers its state.
@@ -119,6 +137,58 @@ private:
     int  sets_ = 0;
 };
 
+/**
+ * @brief Stand-in for the running applets. Records what it was offered and answers
+ *        every request it is offered, when asked to.
+ */
+class FakeApplets final : public applet::Dispatch {
+public:
+    FakeApplets(FakeTransport& t, bool answers) noexcept : transport_(t), answers_(answers) {}
+
+    bool dispatch(const AppletRequest& req) override
+    {
+        ++calls;
+        conn_id = req.conn_id;
+        std::strncpy(method, req.method, sizeof method - 1);
+        std::strncpy(path, req.path, sizeof path - 1);
+        std::strncpy(token, req.upload_token, sizeof token - 1);
+        std::strncpy(forwarded_host, req.forwarded_host, sizeof forwarded_host - 1);
+        std::strncpy(real_ip, req.real_ip, sizeof real_ip - 1);
+        content_length = req.content_length;
+        body_accepted  = req.body_accepted;
+
+        if (!answers_) return false;
+        transport_.respond(req.conn_id, "200 OK", "text/plain; charset=utf-8", nullptr,
+                           "applet", 6);
+        return true;
+    }
+
+    int      calls = 0;
+    int      conn_id = -1;
+    char     method[8] = {};
+    char     path[64] = {};
+    char     token[64] = {};
+    char     forwarded_host[64] = {};
+    char     real_ip[64] = {};
+    uint32_t content_length = 0;
+    int      body_accepted = 0;
+
+private:
+    FakeTransport& transport_;
+    bool           answers_;
+};
+
+/// Request info for a PUT, as the transport fills it.
+RequestInfo put_info(const char* token, uint32_t length, bool accepted = true)
+{
+    RequestInfo info;
+    std::strcpy(info.method, "PUT");
+    std::strcpy(info.upload_token, token);
+    info.content_length = length;
+    info.body_accepted  = accepted;
+    return info;
+}
+
 } // namespace
 
 TEST_SUITE("web_server") {
@@ -134,24 +204,16 @@ TEST_CASE("an idle transport leaves the server with nothing to do")
     CHECK(led.set_calls() == 0);
 }
 
-TEST_CASE("GET / serves the static page on its own connection")
+TEST_CASE("GET / without applets is the built-in 404 page")
 {
     FakeTransport t;
     FakeLed       led;
     WebServer     server(t, led);
-    t.expect("/", 7);
+    t.expect("/", 0);
 
     REQUIRE(server.serve_once("192.168.1.21"));
-    REQUIRE(t.reply_count() == 1);
-    const FakeTransport::Reply& r = t.reply(0);
-    CHECK(r.id == 7);
-    CHECK(std::strcmp(r.status, "200 OK") == 0);
-    CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
-    CHECK(r.len == index_page::size);
-    CHECK(static_cast<unsigned char>(r.snippet[0]) == 0x1fu);
-    CHECK(static_cast<unsigned char>(r.snippet[1]) == 0x8bu);
-    CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
-    CHECK(led.set_calls() == 0);              // a read-only route never touches the pin
+    CHECK(std::strcmp(t.reply(0).status, "404 Not Found") == 0);
+    CHECK(led.set_calls() == 0);
 }
 
 TEST_CASE("an api LED route drives the indicator and answers with the new state")
@@ -191,7 +253,7 @@ TEST_CASE("toggle walks the indicator through both states")
     CHECK(t.reply(1).id == 1);
 }
 
-TEST_CASE("the reload-free page routes drive the LED too")
+TEST_CASE("the reload-free page routes drive the LED and send the browser back to the site")
 {
     FakeTransport t;
     FakeLed       led;
@@ -201,7 +263,7 @@ TEST_CASE("the reload-free page routes drive the LED too")
     REQUIRE(server.serve_once("10.0.0.5"));
     CHECK(led.on() == true);
     CHECK(std::strcmp(t.reply(0).ctype, "text/html; charset=utf-8") == 0);
-    CHECK(t.reply(0).len == index_page::size);
+    CHECK(std::strncmp(t.reply(0).snippet, "<!doctype html>", 15) == 0);
 }
 
 TEST_CASE("an unknown path is refused without disturbing the indicator")
@@ -240,8 +302,8 @@ TEST_CASE("each request is served on the connection it arrived on")
     FakeLed       led;
     WebServer     server(t, led);
     t.expect("/ip", 2);
-    t.expect("/cat", 5);
-    t.expect("/favicon.ico", 0);
+    t.expect("/api/status", 5);
+    t.expect("/led/on", 0);
 
     for (int i = 0; i < 3; ++i)
         REQUIRE(server.serve_once("192.168.1.21"));
@@ -250,9 +312,9 @@ TEST_CASE("each request is served on the connection it arrived on")
     CHECK(std::strcmp(t.reply(0).ctype, "text/plain; charset=utf-8") == 0);
     CHECK(std::strcmp(t.reply(0).snippet, "192.168.1.21") == 0);
     CHECK(t.reply(1).id == 5);
-    CHECK(std::strcmp(t.reply(1).ctype, "image/jpeg") == 0);
+    CHECK(std::strcmp(t.reply(1).ctype, "application/json") == 0);
     CHECK(t.reply(2).id == 0);
-    CHECK(std::strcmp(t.reply(2).ctype, "image/x-icon") == 0);
+    CHECK(std::strcmp(t.reply(2).ctype, "text/html; charset=utf-8") == 0);
 }
 
 TEST_CASE("the served path is logged with its outcome")
@@ -261,12 +323,11 @@ TEST_CASE("the served path is logged with its outcome")
     FakeLed       led;
     WebServer     server(t, led);
     log_stub::reset();
-    t.expect("/cat", 1);
+    t.expect("/ip", 1);
 
     REQUIRE(server.serve_once("192.168.1.21"));
     CHECK(log_stub::count() == 1);
-    CHECK(std::strstr(log_stub::last(), "GET /cat -> served") != nullptr);
-    CHECK(std::strstr(log_stub::last(), "(fwd-host=-, real-ip=-)") != nullptr);
+    CHECK(std::strstr(log_stub::last(), "GET /ip -> served (fwd-host=-, real-ip=-)") != nullptr);
 }
 
 TEST_CASE("the log names the original client from proxy headers")
@@ -298,6 +359,128 @@ TEST_CASE("a transport that cannot send is reported, not hidden")
 
     CHECK(server.serve_once("192.168.1.21"));      // the request was still handled
     CHECK(std::strstr(log_stub::last(), "GET / -> send failed") != nullptr);
+}
+
+TEST_CASE("the router's own GET routes are never offered to applets")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, true);             // would answer anything it is offered
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+    t.expect("/api/status", 0);
+    t.expect("/led/on", 0);
+    t.expect("/ip", 0);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE(server.serve_once("10.0.0.5"));
+    CHECK(applets.calls == 0);
+    CHECK(led.on() == true);
+}
+
+TEST_CASE("a GET the router does not own is offered to the applets first")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, true);
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+    log_stub::reset();
+    t.expect("/cat.jpg", 5);
+
+    REQUIRE(server.serve_once("192.168.1.21"));
+    CHECK(applets.calls == 1);
+    CHECK(applets.conn_id == 5);
+    CHECK(std::strcmp(applets.method, "GET") == 0);
+    CHECK(std::strcmp(applets.path, "/cat.jpg") == 0);
+    REQUIRE(t.reply_count() == 1);
+    CHECK(t.reply(0).id == 5);
+    CHECK(std::strcmp(t.reply(0).snippet, "applet") == 0);
+    CHECK(std::strstr(log_stub::last(), "GET /cat.jpg -> served by applet") != nullptr);
+}
+
+TEST_CASE("when no applet claims a GET, the router answers the 404 page")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, false);             // declines everything
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+    t.expect("/ghost", 0);
+
+    REQUIRE(server.serve_once("10.0.0.5"));
+    CHECK(applets.calls == 1);
+    CHECK(std::strcmp(t.reply(0).status, "404 Not Found") == 0);
+    CHECK(t.reply(0).len == not_found_page::size);
+}
+
+TEST_CASE("applets see the upload fields of a PUT as the transport parsed them")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, true);
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+
+    RequestInfo info = put_info("s3cret", 12);
+    std::strcpy(info.forwarded_host, "public.example.com");
+    t.expect("/fs/apps/hello.bin", 2, info);
+
+    REQUIRE(server.serve_once("10.0.0.5"));
+    CHECK(applets.calls == 1);
+    CHECK(applets.conn_id == 2);
+    CHECK(std::strcmp(applets.method, "PUT") == 0);
+    CHECK(std::strcmp(applets.path, "/fs/apps/hello.bin") == 0);
+    CHECK(std::strcmp(applets.token, "s3cret") == 0);
+    CHECK(applets.content_length == 12);
+    CHECK(applets.body_accepted == 1);
+    CHECK(std::strcmp(applets.forwarded_host, "public.example.com") == 0);
+    CHECK(led.set_calls() == 0);                  // a write never touches the indicator
+}
+
+TEST_CASE("a body the transport did not keep reaches the applets as body_accepted = 0")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, true);
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+    t.expect("/flash/a.txt", 1, put_info("s3cret", 5, false));
+
+    REQUIRE(server.serve_once("10.0.0.5"));
+    CHECK(applets.body_accepted == 0);
+    CHECK(t.body_reads() == 0);                   // the server never reads a body itself
+}
+
+TEST_CASE("a non-GET that no applet takes is answered 404 with the request")
+{
+    FakeTransport t;
+    FakeLed       led;
+    WebServer     server(t, led);                 // no applets at all
+    log_stub::reset();
+    t.expect("/fs/x.txt", 0, put_info("s3cret", 5));
+
+    REQUIRE(server.serve_once("10.0.0.5"));
+    CHECK(std::strcmp(t.reply(0).status, "404 Not Found") == 0);
+    CHECK(std::strcmp(t.reply(0).snippet, "no applet serves PUT /fs/x.txt\n") == 0);
+    CHECK(std::strstr(log_stub::last(), "PUT /fs/x.txt -> 404 (no applet)") != nullptr);
+}
+
+TEST_CASE("a non-GET declined by every applet is 404, not a route")
+{
+    FakeTransport t;
+    FakeLed       led;
+    FakeApplets   applets(t, false);
+    WebServer     server(t, led);
+    server.set_dispatch(&applets);
+    t.expect("/api/led/on", 0);                 // a GET the router owns
+    t.expect("/api/led/on", 1, put_info("", 0)); // a PUT to the same path
+
+    REQUIRE(server.serve_once("10.0.0.5"));     // GET: the route answers
+    REQUIRE(server.serve_once("10.0.0.5"));     // PUT: applets decline, no route for it
+    CHECK(applets.calls == 1);
+    CHECK(led.on() == true);
+    CHECK(std::strcmp(t.reply(1).status, "404 Not Found") == 0);
 }
 
 } // TEST_SUITE

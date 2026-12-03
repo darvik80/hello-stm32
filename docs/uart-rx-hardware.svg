@@ -15,7 +15,7 @@
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
-      Железо вокруг одного байта: от фронта на PC11 до PendSV
+      Железо вокруг одного байта: от фронта на PB11 до PendSV
     </text>
     <text x="60" y="84" font-size="17" fill="#475569">
       Приёмник USART3 на STM32F407VET6: что делает кремний, что включает код и что стоит на плате.
@@ -255,7 +255,7 @@
       <text x="92" y="1274">• 16 тактов на бит; период из USARTDIV</text>
       <text x="92" y="1298">• сдвиговый регистр, DR, RXNE, ORE, TXE</text>
       <text x="92" y="1322">• мультиплексор AF7 внутри GPIO:</text>
-      <text x="108" y="1346">PC10/PC11 → USART3, без внешних чипов</text>
+      <text x="108" y="1346">PB10/PB11 → USART3, без внешних чипов</text>
       <text x="92" y="1370">• NVIC: pending-биты, компаратор</text>
       <text x="108" y="1394">приоритетов, tail-chaining</text>
       <text x="92" y="1418">• стек кадра исключения и чтение</text>
@@ -266,7 +266,7 @@
     <rect x="530" y="1210" width="12" height="260" rx="6" fill="#1d4ed8"/>
     <text x="562" y="1244" font-size="16" font-weight="700" fill="#0f172a">Включено кодом</text>
     <g font-size="12.5" fill="#334155">
-      <text x="562" y="1274">• RCC: GPIOCEN, USART3EN</text>
+      <text x="562" y="1274">• RCC: GPIOBEN, USART3EN</text>
       <text x="562" y="1298">• MODER/OSPEEDR/PUPDR/AFR — через Pin</text>
       <text x="562" y="1322">• CR1 = TE | RE | RXNEIE | UE</text>
       <text x="562" y="1346">• BRR = (PCLK + baud/2) / baud</text>
@@ -280,7 +280,7 @@
     <rect x="1000" y="1210" width="12" height="260" rx="6" fill="#047857"/>
     <text x="1032" y="1244" font-size="16" font-weight="700" fill="#0f172a">Что стоит на плате</text>
     <g font-size="12.5" fill="#334155">
-      <text x="1032" y="1274">• USART3: PC10/PC11 напрямую на</text>
+      <text x="1032" y="1274">• USART3: PB10/PB11 напрямую на</text>
       <text x="1048" y="1298">GPIO20/21 ESP32-C3, 3,3 В, без трансивера</text>
       <text x="1032" y="1322">• USART2: PA2/PA3 идут в ST-Link,</text>
       <text x="1048" y="1346">в его мост USB-UART (отдельный чип)</text>

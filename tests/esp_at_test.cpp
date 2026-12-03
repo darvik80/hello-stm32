@@ -8,9 +8,11 @@
  */
 #include <doctest.h>
 
+#include <cstdio>
 #include <cstring>
 
 #include "esp-at/esp_at.h"
+#include "esp-at/esp_at_ipd.h"
 
 using Kind = EspAt::Kind;
 using Line = EspAt::Line;
@@ -49,9 +51,252 @@ Kind kind_of(const char* text, int* arg = nullptr)
     return EspAt::classify(l, arg);
 }
 
+// What the parser's HTTP sink last saw, plus how many heads it delivered.
+struct HeadSeen {
+    int      calls    = 0;
+    int      conn     = -1;
+    char     first[128] = {};
+    char     token[64]  = {};
+    uint32_t length   = 0;
+    bool     accepted = false;
+};
+
+void copy_view(char* dst, size_t cap, etl::string_view v)
+{
+    const size_t n = (v.size() < cap - 1) ? v.size() : cap - 1;
+    std::memcpy(dst, v.data(), n);
+    dst[n] = '\0';
+}
+
+void on_head(int conn, const HttpHead& head, void* ctx)
+{
+    HeadSeen& s = *static_cast<HeadSeen*>(ctx);
+    ++s.calls;
+    s.conn     = conn;
+    copy_view(s.first, sizeof s.first, head.first_line);
+    copy_view(s.token, sizeof s.token, head.upload_token);
+    s.length   = head.content_length;
+    s.accepted = head.body_accepted;
+}
+
+// Deliver one "+IPD,<conn>,<len>:" frame carrying @p len bytes of @p payload.
+void send_frame(EspAtIpdParser& p, int conn, const char* payload, size_t len)
+{
+    char head[24];
+    std::snprintf(head, sizeof head, "+IPD,%d,%u:", conn, static_cast<unsigned>(len));
+    for (const char* s = head; *s; ++s) p.feed(static_cast<uint8_t>(*s));
+    for (size_t i = 0; i < len; ++i) p.feed(static_cast<uint8_t>(payload[i]));
+}
+
+// Same, with the length taken from a NUL-terminated literal.
+void send_text(EspAtIpdParser& p, int conn, const char* text)
+{
+    send_frame(p, conn, text, std::strlen(text));
+}
+
 } // namespace
 
 TEST_SUITE("esp_at") {
+
+TEST_CASE("http_request_target reports GET and PUT and nothing else")
+{
+    char method[8];
+    char path[32];
+
+    CHECK(EspAt::http_request_target("PUT /fs/a.txt HTTP/1.1", 22, method, sizeof method,
+                                     path, sizeof path));
+    CHECK(std::strcmp(method, "PUT") == 0);
+    CHECK(std::strcmp(path, "/fs/a.txt") == 0);
+
+    CHECK(EspAt::http_request_target("GET /x HTTP/1.1", 15, method, sizeof method,
+                                     path, sizeof path));
+    CHECK(std::strcmp(method, "GET") == 0);
+
+    CHECK_FALSE(EspAt::http_request_target("DELETE /x HTTP/1.1", 18, method, sizeof method,
+                                           path, sizeof path));
+    CHECK_FALSE(EspAt::http_request_target("PUT", 3, method, sizeof method, path, sizeof path));
+    CHECK_FALSE(EspAt::http_request_target("PUT /x HTTP/1.1", 15, method, 3, path, sizeof path));
+
+    const char post[] = "POST /fs/format?confirm=ERASE HTTP/1.1";
+    CHECK(EspAt::http_request_target(post, std::strlen(post), method,
+                                     sizeof method, path, sizeof path));
+    CHECK(std::strcmp(method, "POST") == 0);
+    CHECK(std::strcmp(path, "/fs/format?confirm=ERASE") == 0);
+    CHECK_FALSE(EspAt::http_request_target("POST /x HTTP/1.1", 15, method, 4, path, sizeof path));
+
+    // http_get_path keeps its GET-only contract.
+    CHECK_FALSE(EspAt::http_get_path("PUT /x HTTP/1.1", 15, path, sizeof path));
+}
+
+TEST_CASE("EspAtIpdParser hands a PUT head to the sink and keeps its body")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    const char req[] = "PUT /fs/a.txt HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
+                       "X-Upload-Token: tok123\r\n\r\nhello";
+    send_frame(p, 1, req, sizeof req - 1);
+
+    REQUIRE(seen.calls == 1);
+    CHECK(seen.conn == 1);
+    CHECK(std::strcmp(seen.first, "PUT /fs/a.txt HTTP/1.1") == 0);
+    CHECK(std::strcmp(seen.token, "tok123") == 0);
+    CHECK(seen.length == 5);
+    CHECK(seen.accepted);
+    CHECK(p.body_conn_id() == 1);
+    CHECK(p.body_available() == 5);
+
+    uint8_t out[16] = {};
+    CHECK(p.read_body(out, sizeof out) == 5);
+    CHECK(std::memcmp(out, "hello", 5) == 0);
+    CHECK(p.body_pending() == 0);
+}
+
+TEST_CASE("a body split over later frames keeps its order, CRLF or bare LF")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    const char head[] = "PUT /fs/b.bin HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc";
+    send_frame(p, 1, head, sizeof head - 1);
+    send_frame(p, 1, "defghij", 7);
+
+    REQUIRE(seen.accepted);
+    uint8_t out[16] = {};
+    CHECK(p.read_body(out, sizeof out) == 10);
+    CHECK(std::memcmp(out, "abcdefghij", 10) == 0);
+    CHECK(p.body_pending() == 0);
+
+    EspAtIpdParser bare;
+    bare.set_stream_conn_id(4);
+    HeadSeen seen2;
+    bare.set_http_sink(on_head, &seen2);
+    const char lf[] = "PUT /fs/c HTTP/1.1\nContent-Length: 3\n\nxyz";
+    send_frame(bare, 2, lf, sizeof lf - 1);
+    REQUIRE(seen2.accepted);
+    CHECK(bare.read_body(out, sizeof out) == 3);
+    CHECK(std::memcmp(out, "xyz", 3) == 0);
+}
+
+TEST_CASE("a second body while one is held is refused and its bytes discarded")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    send_text(p, 1, "PUT /fs/c HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc");
+    REQUIRE(seen.accepted);
+
+    const char refused[] = "PUT /fs/d HTTP/1.1\r\nContent-Length: 4\r\n\r\nxxxx";
+    send_frame(p, 2, refused, sizeof refused - 1);
+    CHECK(seen.calls == 2);
+    CHECK(seen.conn == 2);
+    CHECK_FALSE(seen.accepted);
+
+    send_frame(p, 1, "defghij", 7);
+    CHECK(p.body_available() == 10);
+    uint8_t out[16] = {};
+    CHECK(p.read_body(out, sizeof out) == 10);
+    CHECK(std::memcmp(out, "abcdefghij", 10) == 0);   // no "xxxx"
+}
+
+TEST_CASE("abort_body frees the body slot for the next upload")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    send_text(p, 1, "PUT /fs/e HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc");
+    REQUIRE(seen.accepted);
+    p.abort_body(1);
+    CHECK(p.body_pending() == 0);
+    CHECK(p.body_conn_id() == -1);
+
+    const char next[] = "PUT /fs/f HTTP/1.1\r\nContent-Length: 2\r\n\r\nok";
+    send_frame(p, 2, next, sizeof next - 1);
+    CHECK(seen.accepted);
+    uint8_t out[4] = {};
+    CHECK(p.read_body(out, sizeof out) == 2);
+    CHECK(std::memcmp(out, "ok", 2) == 0);
+}
+
+TEST_CASE("a GET carries no body and bytes past Content-Length are ignored")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    send_text(p, 1, "GET /ip HTTP/1.1\r\nHost: x\r\n\r\n");
+    REQUIRE(seen.calls == 1);
+    CHECK_FALSE(seen.accepted);
+    CHECK(seen.length == 0);
+    CHECK(p.body_pending() == 0);
+    CHECK(p.body_conn_id() == -1);
+
+    send_text(p, 1, "PUT /fs/g HTTP/1.1\r\nContent-Length: 2\r\n\r\nabcd");
+    uint8_t out[8] = {};
+    CHECK(p.read_body(out, sizeof out) == 2);
+    CHECK(std::memcmp(out, "ab", 2) == 0);
+    CHECK(p.body_pending() == 0);
+}
+
+TEST_CASE("a body larger than the ring counts what it had to drop")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    // Only reached when the driver does not hold bytes back (see the back-pressure test).
+    constexpr size_t kExtra = 1000;
+    char head[96];
+    std::snprintf(head, sizeof head, "PUT /fs/h HTTP/1.1\r\nContent-Length: %u\r\n\r\n",
+                  static_cast<unsigned>(EspAtIpdParser::kBodyCap + kExtra));
+    send_text(p, 1, head);
+    REQUIRE(seen.accepted);
+
+    static char bulk[EspAtIpdParser::kBodyCap + kExtra];
+    std::memset(bulk, 'x', sizeof bulk);
+    send_frame(p, 1, bulk, sizeof bulk);
+
+    CHECK(p.body_dropped() == kExtra);
+    CHECK(p.body_pending() == EspAtIpdParser::kBodyCap);
+    static uint8_t out[EspAtIpdParser::kBodyCap];
+    CHECK(p.read_body(out, sizeof out) == EspAtIpdParser::kBodyCap);
+    CHECK(p.body_pending() == 0);
+}
+
+TEST_CASE("a full body ring reports body_full until the reader makes room")
+{
+    EspAtIpdParser p;
+    p.set_stream_conn_id(4);
+    HeadSeen seen;
+    p.set_http_sink(on_head, &seen);
+
+    const size_t total = EspAtIpdParser::kBodyCap + 10;
+    char head[96];
+    std::snprintf(head, sizeof head, "PUT /fs/h HTTP/1.1\r\nContent-Length: %u\r\n\r\n",
+                  static_cast<unsigned>(total));
+    send_text(p, 1, head);
+    REQUIRE(seen.accepted);
+
+    static char bulk[EspAtIpdParser::kBodyCap];
+    std::memset(bulk, 'x', sizeof bulk);
+    send_frame(p, 1, bulk, sizeof bulk);
+    CHECK(p.body_full());                    // ring full, 10 bytes still on the wire
+
+    static uint8_t out[EspAtIpdParser::kBodyCap];
+    CHECK(p.read_body(out, sizeof out) == EspAtIpdParser::kBodyCap);
+    CHECK_FALSE(p.body_full());              // room again: the driver may move bytes
+    CHECK(p.body_dropped() == 0);
+}
 
 TEST_CASE("line assembly drops blank separators and the terminating CR")
 {

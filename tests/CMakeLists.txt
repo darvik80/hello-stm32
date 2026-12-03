@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(hello_stm32_host_tests LANGUAGES CXX)
+project(hello_stm32_host_tests LANGUAGES C CXX)
 
 #------------------------------------------------------------------------------
 # Host unit tests for the hardware-free part of the firmware.
@@ -40,15 +40,18 @@ add_executable(host_tests
   mqtt_client_test.cpp
   iot_client_test.cpp
   coap_test.cpp
+  lfs_volume_test.cpp
+  applet_format_test.cpp
+  applet_site_test.cpp
+  applet_store_test.cpp
+  ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
+  ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
+  ${FIRMWARE_ROOT}/src-rtos/storage/lfs_volume.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_router.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_server.cpp
-  ${FIRMWARE_ROOT}/src-rtos/web/assets/index_page.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/assets/not_found_page.cpp
-  ${FIRMWARE_ROOT}/src-rtos/web/assets/cat_image.cpp
-  ${FIRMWARE_ROOT}/src-rtos/web/assets/cat_broken_image.cpp
-  ${FIRMWARE_ROOT}/src-rtos/web/assets/favicon_image.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_codec.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_frame.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_client.cpp
@@ -66,10 +69,16 @@ add_executable(host_tests
 
 target_include_directories(host_tests PRIVATE
   ${FIRMWARE_ROOT}/src-rtos              # firmware headers exactly as the cross build sees them
-  ${CMAKE_CURRENT_SOURCE_DIR}            # log_stub.h
+  ${FIRMWARE_ROOT}/src-applet            # applet sources, compiled into the applet tests
+  ${CMAKE_CURRENT_SOURCE_DIR}            # log_stub.h, applet_fake_host.h
   ${CMAKE_CURRENT_SOURCE_DIR}/os_shim
   ${FIRMWARE_ROOT}/third_party/etl/include
+  ${FIRMWARE_ROOT}/third_party/littlefs  # lfs.h, as the firmware build sees it
 )
+
+# LittleFS is built the same way as in the firmware: no malloc, no debug output.
+target_compile_definitions(host_tests PRIVATE LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
+set_source_files_properties(${FIRMWARE_ROOT}/third_party/littlefs/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Keep ETL's runtime checks in the host build (the firmware strips them, see src-rtos/etl_profile.h).
 # The host test binary also links the hosted C++ library, so ETL must use the compiler's

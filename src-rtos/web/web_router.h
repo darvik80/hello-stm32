@@ -40,6 +40,13 @@ public:
     static bool apply(Action action, bool now);
 
     /**
+     * @brief True when @p path is one of the routes this class answers (API, LED, IP).
+     *
+     * Everything else is offered to the applets first (the site, uploads).
+     */
+    static bool is_dynamic(const char* path);
+
+    /**
      * @brief Route one request and render its answer.
      *
      * Generated JSON describes the state AFTER the returned action, so the caller
@@ -53,7 +60,8 @@ public:
      * @param[in] uart_baud   Current ESP link rate in bit/s, reported by the status JSON.
      * @param[out] scratch    Buffer for generated bodies.
      * @param[in] scratch_cap Capacity of @p scratch.
-     * @return The response; unknown paths give the HTML 404 page.
+     * @return The response; unknown paths give the HTML 404 page. The site itself
+     *         (including "/") is not routed here: the site applet serves it.
      */
     static Response dispatch(const char* path, bool led_now, const char* ssid, const char* ip,
                              uint32_t uart_baud, char* scratch, uint16_t scratch_cap);

@@ -9,9 +9,9 @@ constexpr uint32_t kPclk1Hz = 42'000'000u;   // APB1 clock (same domain as USART
 constexpr uint32_t kBaud    = 115200u;
 
 constexpr Uart   kUart{Uart::Instance::Usart3, kPclk1Hz};
-constexpr Pin    kPinTx{Pin::Port::C, 10};  // USART3_TX
-constexpr Pin    kPinRx{Pin::Port::C, 11};  // USART3_RX
-constexpr uint8_t kAf = 7;                  // AF7 = USART3 on PC10/PC11
+constexpr Pin    kPinTx{Pin::Port::B, 10};  // USART3_TX (PB10 is the default USART3 pin)
+constexpr Pin    kPinRx{Pin::Port::B, 11};  // USART3_RX
+constexpr uint8_t kAf = 7;                  // AF7 = USART3 on PB10/PB11
 
 // Cortex-M: a smaller number is more urgent. 14 keeps this ISR above the RTOS
 // tick (254) and PendSV (255); the context switch itself is deferred to PendSV,
@@ -32,8 +32,8 @@ void EspUart::init()
 {
     s_active_ = this;
 
-    // Clocks: GPIOC for the two lines, USART3 for the peripheral, DMA1 for the stream.
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOCEN;
+    // Clocks: GPIOB for the two lines, USART3 for the peripheral, DMA1 for the stream.
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;
     RCC->APB1ENR |= RCC_APB1ENR_USART3EN;
     if (strategy_ == RxStrategy::Dma)
         RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN;
@@ -127,6 +127,18 @@ void EspUart::flush_rx()
     char stale;
     while (kUart.read(stale))
         ;
+}
+
+void EspUart::poll_rx()
+{
+    if (strategy_ != RxStrategy::Dma)
+        return;
+    // The IDLE interrupt syncs only at the end of a burst; a longer unbroken stream would
+    // lap the 2 KiB ring before that. The consumer calls this every service pass to sync too.
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    sync_dma();
+    __set_PRIMASK(primask);
 }
 
 bool EspUart::getc(char& out)

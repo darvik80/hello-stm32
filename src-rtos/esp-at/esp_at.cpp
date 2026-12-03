@@ -190,16 +190,32 @@ uint16_t EspAt::http_head(const char* status, const char* ctype, uint32_t body_l
     return static_cast<uint16_t>(n);
 }
 
-bool EspAt::http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap)
+bool EspAt::http_request_target(const char* data, uint16_t len,
+                                char* method, uint16_t method_cap,
+                                char* out, uint16_t out_cap)
 {
-    if (out_cap == 0)
-        return false;                    // nowhere to write the NUL
-    out[0] = '\0';
-    if (len < 4 || std::memcmp(data, "GET ", 4) != 0)    // only GET is served
-        return false;
+    if (method_cap < 5 || out_cap == 0)
+        return false;                    // nowhere to write the method and the NUL
+    method[0] = '\0';
+    out[0]    = '\0';
 
-    uint16_t i = 4;
-    const uint16_t start = i;
+    uint16_t sp = 0;                     // end of the method token
+    while (sp < len && data[sp] != ' ')
+        ++sp;
+    if (sp != 3 && sp != 4)
+        return false;
+    const bool served = (sp == 3 && (std::memcmp(data, "GET", 3) == 0 ||
+                                     std::memcmp(data, "PUT", 3) == 0)) ||
+                        (sp == 4 && std::memcmp(data, "POST", 4) == 0);
+    if (!served)                         // only GET, PUT and POST are served
+        return false;
+    std::memcpy(method, data, sp);
+    method[sp] = '\0';
+
+    const uint16_t start = static_cast<uint16_t>(sp + 1);   // first byte of the target
+    if (start > len)
+        return false;
+    uint16_t i = start;
     while (i < len && data[i] != ' ' && data[i] != '\r' && data[i] != '\n')
         ++i;
 
@@ -212,4 +228,12 @@ bool EspAt::http_get_path(const char* data, uint16_t len, char* out, uint16_t ou
     std::memcpy(out, data + start, path_len);
     out[path_len] = '\0';
     return true;
+}
+
+bool EspAt::http_get_path(const char* data, uint16_t len, char* out, uint16_t out_cap)
+{
+    char method[8];
+    if (!http_request_target(data, len, method, sizeof method, out, out_cap))
+        return false;
+    return std::strcmp(method, "GET") == 0;
 }

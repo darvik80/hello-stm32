@@ -22,7 +22,7 @@
       Приём по DMA: поток пишет в кольцо, прерывание — только на паузе линии
     </text>
     <text x="60" y="84" font-size="17" fill="#475569">
-      USART3 RX (PC11) через DMA1 Stream1 / Channel 4 в круговой буфер DmaRxRing 2 КиБ; будит процесс флаг IDLE, а не RXNE.
+      USART3 RX (PB11) через DMA1 Stream1 / Channel 4 в круговой буфер DmaRxRing 2 КиБ; будит процесс флаг IDLE, а не RXNE.
     </text>
 
     <!-- ================= band 1: byte path ================= -->
