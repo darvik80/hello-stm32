@@ -89,7 +89,7 @@ struct IotFixture {
     FakeIotStream stream;
     MqttClient    mqtt{stream, iot_now};
     IotConfig     cfg;
-    IotClient     iot;
+    IotMqttClient iot;
 
     IotFixture()
         : cfg{etl::string_view("192.168.1.10"),

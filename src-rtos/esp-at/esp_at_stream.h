@@ -32,6 +32,26 @@ private:
 };
 
 /**
+ * @brief Datagram-preserving UDP ByteStream for CoAP, served by EspAtDriver on connection 4.
+ *
+ * Each write() sends one UDP datagram; each read() returns one complete UDP datagram.
+ */
+class EspAtUdpStream final : public ByteStream {
+public:
+    explicit EspAtUdpStream(EspAtDriver& driver) noexcept;
+
+    bool open(etl::string_view host, uint16_t port, uint32_t timeout_ms) override;
+    void close() override;
+    int  read(uint8_t* dst, size_t cap, uint32_t timeout_ms) override;
+    bool write(const uint8_t* head, size_t head_len,
+               const uint8_t* tail, size_t tail_len) override;
+
+private:
+    EspAtDriver& driver_;
+    bool         open_ = false;
+};
+
+/**
  * @brief WebTransport for the HTTP server, served by EspAtDriver on connections 0..3.
  *
  * bringup() is the driver's WiFi + CIPSERVER sequence; receive() waits for a

@@ -36,16 +36,16 @@ bool extract_id(etl::string_view json, etl::string_view& out) noexcept
 
 } // namespace
 
-IotClient::IotClient(MqttClient& mqtt, const IotConfig& cfg) noexcept
+IotMqttClient::IotMqttClient(MqttClient& mqtt, const IotConfig& cfg) noexcept
     : mqtt_(mqtt)
     , cfg_(cfg)
     , topics_(cfg.product_id, cfg.device_id, cfg.topic_style)
 {
     mqtt_.set_publish_callback(
-        Mqtt5PublishCallback::create<IotClient, &IotClient::on_mqtt_publish>(*this));
+        Mqtt5PublishCallback::create<IotMqttClient, &IotMqttClient::on_mqtt_publish>(*this));
 }
 
-MqttStatus IotClient::connect(uint32_t timeout_ms)
+MqttStatus IotMqttClient::connect(uint32_t timeout_ms)
 {
     if (cfg_.host.empty() || cfg_.product_id.empty() || cfg_.device_id.empty()) {
         return MqttStatus::InvalidArgument;
@@ -105,7 +105,7 @@ MqttStatus IotClient::connect(uint32_t timeout_ms)
     return MqttStatus::Ok;
 }
 
-MqttStatus IotClient::poll(uint32_t timeout_ms)
+MqttStatus IotMqttClient::poll(uint32_t timeout_ms)
 {
     const MqttStatus st = mqtt_.poll(timeout_ms);
     if (st != MqttStatus::Ok) return st;
@@ -115,13 +115,13 @@ MqttStatus IotClient::poll(uint32_t timeout_ms)
     return MqttStatus::Ok;
 }
 
-MqttStatus IotClient::disconnect()
+MqttStatus IotMqttClient::disconnect()
 {
     pending_rpc_.active = false;
     return mqtt_.disconnect();
 }
 
-MqttStatus IotClient::publish_raw(etl::string_view topic, etl::string_view json, Mqtt5Qos qos)
+MqttStatus IotMqttClient::publish_raw(etl::string_view topic, etl::string_view json, Mqtt5Qos qos)
 {
     if (topic.empty() || json.empty()) return MqttStatus::InvalidArgument;
     Mqtt5Publish m;
@@ -133,31 +133,31 @@ MqttStatus IotClient::publish_raw(etl::string_view topic, etl::string_view json,
     return mqtt_.publish(m).status;
 }
 
-MqttStatus IotClient::publish_telemetry(etl::string_view json, Mqtt5Qos qos)
+MqttStatus IotMqttClient::publish_telemetry(etl::string_view json, Mqtt5Qos qos)
 {
     const TopicBuf t = topics_.telemetry_publish();
     return publish_raw(etl::string_view(t.data(), t.size()), json, qos);
 }
 
-MqttStatus IotClient::publish_attributes(etl::string_view json, Mqtt5Qos qos)
+MqttStatus IotMqttClient::publish_attributes(etl::string_view json, Mqtt5Qos qos)
 {
     const TopicBuf t = topics_.attributes_report();
     return publish_raw(etl::string_view(t.data(), t.size()), json, qos);
 }
 
-MqttStatus IotClient::publish_events(etl::string_view json, Mqtt5Qos qos)
+MqttStatus IotMqttClient::publish_events(etl::string_view json, Mqtt5Qos qos)
 {
     const TopicBuf t = topics_.events_post();
     return publish_raw(etl::string_view(t.data(), t.size()), json, qos);
 }
 
-MqttStatus IotClient::publish_logs(etl::string_view json, Mqtt5Qos qos)
+MqttStatus IotMqttClient::publish_logs(etl::string_view json, Mqtt5Qos qos)
 {
     const TopicBuf t = topics_.logs_report();
     return publish_raw(etl::string_view(t.data(), t.size()), json, qos);
 }
 
-MqttStatus IotClient::request_attributes(bool reported_all, bool desired_all, Mqtt5Qos qos)
+MqttStatus IotMqttClient::request_attributes(bool reported_all, bool desired_all, Mqtt5Qos qos)
 {
     if (!reported_all && !desired_all) return MqttStatus::InvalidArgument;
 
@@ -189,7 +189,7 @@ MqttStatus IotClient::request_attributes(bool reported_all, bool desired_all, Mq
     return publish_raw(etl::string_view(t.data(), t.size()), w.view(), qos);
 }
 
-MqttStatus IotClient::request_ntp(int64_t device_send_time_ms,
+MqttStatus IotMqttClient::request_ntp(int64_t device_send_time_ms,
                                   etl::string<16>* out_req_id,
                                   Mqtt5Qos qos)
 {
@@ -214,7 +214,7 @@ MqttStatus IotClient::request_ntp(int64_t device_send_time_ms,
     return publish_raw(etl::string_view(t.data(), t.size()), w.view(), qos);
 }
 
-MqttStatus IotClient::respond_rpc(etl::string_view request_id,
+MqttStatus IotMqttClient::respond_rpc(etl::string_view request_id,
                                   int code,
                                   etl::string_view message,
                                   etl::string_view data_json,
@@ -240,7 +240,7 @@ MqttStatus IotClient::respond_rpc(etl::string_view request_id,
     return publish_raw(etl::string_view(t.data(), t.size()), w.view(), qos);
 }
 
-void IotClient::on_mqtt_publish(const Mqtt5Publish& msg)
+void IotMqttClient::on_mqtt_publish(const Mqtt5Publish& msg)
 {
     // Short-style `v1/me/#` also echoes device uplinks — ignore them.
     if (IotTopics::is_uplink(msg.topic)) return;

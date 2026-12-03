@@ -47,6 +47,9 @@ public:
     /// Restrict binary payload ring and CLOSED detection to one mux connection id (-1 = any).
     void set_stream_conn_id(int8_t id) noexcept { stream_conn_id_ = id; }
 
+    /// Preserve +IPD frame boundaries for UDP datagram protocols (e.g. CoAP).
+    void set_datagram_mode(bool on) noexcept { dgram_mode_ = on; }
+
     /// Optional callback for each completed non-stream `+IPD,<id>,<len>:` frame (HTTP request head).
     void set_http_sink(HttpSink fn, void* ctx) noexcept
     {
@@ -62,6 +65,12 @@ public:
 
     /// Copy up to @p cap decoded payload bytes into @p dst. Returns bytes copied.
     size_t read_payload(uint8_t* dst, size_t cap) noexcept;
+
+    /// Number of complete datagrams waiting (only in datagram mode).
+    size_t datagram_available() const noexcept { return dgram_count_; }
+
+    /// Pop one complete UDP datagram into @p dst. Returns bytes copied (0 if none).
+    size_t read_datagram(uint8_t* dst, size_t cap) noexcept;
 
     /// True if a complete ASCII control line is ready to be consumed.
     bool has_line() const noexcept { return line_ready_; }
@@ -110,6 +119,16 @@ private:
     size_t   tail_    = 0;
     size_t   count_   = 0;
     uint32_t dropped_ = 0;
+
+    // Optional datagram framing (one entry per +IPD frame in datagram mode).
+    static constexpr size_t kDgramCap = 8;
+    bool     dgram_mode_            = false;
+    bool     dgram_drop_            = false;
+    uint16_t dgram_cur_len_         = 0;
+    uint16_t dgram_lens_[kDgramCap]{};
+    size_t   dgram_head_            = 0;
+    size_t   dgram_tail_            = 0;
+    size_t   dgram_count_           = 0;
 
     // Current ASCII line being assembled, plus last completed line.
     char     cur_[kLineCap]{};

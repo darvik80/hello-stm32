@@ -6,8 +6,9 @@
 
 * **HTTP-сервер** на порту 80 (соединения 0..3): статус-страница, JSON API и
   управление светодиодом D2;
-* **MQTT 5.0-клиент** к платформе Cogitor IoT (протокол v1, соединение 4):
-  телеметрия, атрибуты, RPC, логи.
+* **IoT-клиент** к платформе Cogitor IoT (протокол v1, соединение 4):
+  телеметрия, атрибуты, RPC, NTP, логи. На этапе сборки выбирается транспорт:
+  **MQTT 5.0** или **CoAP** (plain UDP или **DTLS 1.2 PSK**).
 
 Прошивка не использует динамическую память, исключения и RTTI. Все буферы
 статические; для контейнеров и строк используется ETL (header-only, `third_party/etl`).
@@ -58,13 +59,15 @@ SWO (PB3) используется только для trace.
 | --- | --- | --- |
 | Процессы | `src-rtos/main.cpp` | пять процессов scmRTOS, объекты синхронизации, подключение модулей, метрики CPU и RAM |
 | HTTP | `src-rtos/web/web_server.*`, `web/web_router.*`, `web/assets/` | цикл «принять → маршрут → ответ», маршруты, статические ассеты, 404 |
-| Шов транспорта | `src-rtos/web_transport.h`, `src-rtos/byte_stream.h` | интерфейсы `WebTransport` (HTTP) и `ByteStream` (MQTT) |
-| Адаптеры ESP-AT | `src-rtos/esp-at/esp_at_stream.*` | `EspAtHttpTransport` (HTTP) и `EspAtMqttStream` (MQTT) поверх драйвера |
+| Шов транспорта | `src-rtos/web_transport.h`, `src-rtos/byte_stream.h` | интерфейсы `WebTransport` (HTTP) и `ByteStream` (MQTT / CoAP / DTLS) |
+| Адаптеры ESP-AT | `src-rtos/esp-at/esp_at_stream.*` | `EspAtHttpTransport` (HTTP), `EspAtMqttStream` (TCP/TLS) и `EspAtUdpStream` (UDP-датаграммы) |
 | Драйвер ESP-AT | `src-rtos/esp-at/esp_at_driver.*` | единственный владелец USART3: разбор потока, последовательность AT, очереди запросов |
-| Кодек AT | `src-rtos/esp-at/esp_at.*`, `esp_at_ipd.*` | сборка строк, классификация ответов, разбор `+IPD` (бинарно-безопасный) |
+| Кодек AT | `src-rtos/esp-at/esp_at.*`, `esp_at_ipd.*` | сборка строк, классификация ответов, разбор `+IPD` (потоковый и датаграммный режимы) |
 | UART | `src-rtos/esp-at/esp_uart.*`, `src-rtos/utils/` | USART3, стратегия приёма (прерывание на байт или DMA), кольца 1 КБ и 2 КБ |
 | MQTT 5.0 | `src-rtos/mqtt/` | кодек пакетов, фрейм-ридер, клиент (`MqttClient`) поверх `ByteStream` |
-| IoT Cogitor | `src-rtos/iot/` | протокол v1: топики, JSON, RPC, устройство, метрики, отправка логов |
+| CoAP | `src-rtos/coap/` | кодек RFC 7252, клиент (`CoapClient`) с Observe RFC 7641 поверх `ByteStream` |
+| DTLS 1.2 PSK | `src-rtos/tls/` | `DtlsPskStream` (mbedTLS 3.6.8, `TLS_PSK_WITH_AES_128_CCM_8`), аппаратный RNG и статический пул 20 КБ |
+| IoT Cogitor | `src-rtos/iot/` | протокол v1 (`IotMqttClient`, `IotCoapClient`): топики/ресурсы, JSON, RPC, NTP, метрики, логи |
 | Логи | `src-rtos/log.*`, `src-rtos/iot/iot_log_sink.*` | уровни, модули, цвет, отправка в IoT |
 | Сервисы | `src-rtos/service/` | `LedService` (PD12, PA1), `BlinkService` |
 | Драйверы | `src-rtos/driver/` (`pin.h`, `uart.*`) | GPIO-линии и регистры USART |
@@ -79,10 +82,10 @@ SWO (PB3) используется только для trace.
 | Процесс | Приоритет | Стек | Что делает |
 | --- | --- | --- | --- |
 | `TProcTick` `tick-500ms` | pr0 (высший) | 256 Б | `sleep(500)`, затем `tick_event.signal()` |
-| `TProcBlink` `heartbeat` | pr1 | 1024 Б | ждёт `tick_event`, переключает PD12 |
+| `TProcBlink` `heartbeat` | pr1 | 384 Б | ждёт `tick_event`, переключает PD12 |
 | `TProcEsp` `esp-driver` | pr2 | 2048 Б | `EspAtDriver::run()`: единственный владелец USART3 |
 | `TProcHttp` `http` | pr3 | 3072 Б | `WebServer::run()`: bring-up HTTP и цикл запросов, соединения 0..3 |
-| `TProcIot` `iot` | pr4 | 4096 Б | ожидание линка, MQTT-подключение, `poll()`, метрики, логи |
+| `TProcIot` `iot` | pr4 | 4096 Б | ожидание линка, IoT-подключение (MQTT или CoAP/DTLS), `poll()`, метрики, логи |
 
 Все процессы событийные: ни один не ждёт занятым циклом. Ожидания делаются через
 `OS::sleep()`, `OS::TEventFlag::wait(timeout)` и `TMutex`.
@@ -171,7 +174,7 @@ sequenceDiagram
 | `GET /cat`, `/cat.jpg`, `/cat-broken`, `/favicon.ico`, `/favicon.png` | статика из FLASH |
 | любой другой путь | HTML-страница 404 |
 
-### Путь MQTT и IoT
+### Путь IoT (MQTT / CoAP)
 
 Процесс `iot` ждёт, пока драйвер сообщит о готовности WiFi (`ready()`), затем:
 
@@ -206,6 +209,21 @@ topic alias, keep-alive и повторная отправка PUBLISH с DUP. �
 | downlink | `v1/me/r/req` | RPC-запрос |
 | downlink | `v1/me/a/upd` | изменение desired-атрибутов (сейчас только логируется) |
 | downlink | `v1/me/a/res` | ответ на запрос атрибутов (сейчас только логируется) |
+
+#### CoAP (RFC 7252 + Observe RFC 7641)
+
+Выбирается на этапе сборки через `IOT_TRANSPORT=COAP` (или `#define IOT_TRANSPORT IOT_TRANSPORT_COAP`).
+Поверх `EspAtUdpStream` работает `CoapClient` и адаптер `IotCoapClient` (тот же интерфейс `IotClient`,
+что у `IotMqttClient`):
+
+* **Plain UDP (`IOT_COAP_DTLS=0`, порт `5683`)** — открытый UDP-канал, авторизация через query `?token=<access_token>`.
+* **DTLS 1.2 PSK (`IOT_COAP_DTLS=1`, порт `5684`, по умолчанию)** — шифрование на стороне STM32 через
+  `DtlsPskStream` (mbedTLS 3.6.8, шифронабор `TLS_PSK_WITH_AES_128_CCM_8`, аппаратный RNG STM32F407,
+  статический пул 20 КБ без кучи). `identity = <product_id>.<device_id>`, `PSK = hex(SHA-256(access_token))`
+  (вычисляется в прошивке из токена).
+* **Ресурсы** (JSON, `Content-Format: 50`): `/v1/s` (online/offline), `/v1/t` (телеметрия), `/v1/a` (атрибуты),
+  `/v1/e` (события), `/v1/l` (логи), `/v1/ntp` (синхронизация времени), `/v1/r/res` (ответ на RPC).
+* **Downlink**: подписки Observe (RFC 7641) на `/v1/a/upd` (desired-атрибуты) и `/v1/r/cmd` (RPC-команды).
 
 #### RPC
 
@@ -308,7 +326,9 @@ hello-stm32f4/
 │   │   ├── esp_uart.*          # USART3, стратегия приёма
 │   │   └── esp_at_bridge.*     # альтернативный адаптер ESP-AT; main.cpp его не использует (см. «Ограничения»)
 │   ├── mqtt/                   # MQTT 5.0: кодек, фрейм-ридер, клиент, типы
-│   ├── iot/                    # Cogitor IoT: клиент, топики, JSON, RPC, метрики, логи
+│   ├── coap/                   # CoAP RFC 7252 + Observe RFC 7641: кодек, клиент, типы
+│   ├── tls/                    # DTLS 1.2 PSK (DtlsPskStream, mbedtls_config.h, RNG/пул порт)
+│   ├── iot/                    # Cogitor IoT: IotMqttClient, IotCoapClient, JSON, RPC, NTP, метрики, логи
 │   ├── service/                # LedService, BlinkService
 │   ├── utils/                  # rx_ring.h, dma_rx_ring.h
 │   ├── web/                    # web_server.*, web_router.*, assets/
@@ -335,7 +355,10 @@ hello-stm32f4/
 | --- | --- | --- |
 | `WIFI_SSID`, `WIFI_PASS` | `YOUR_WIFI_SSID`, `YOUR_WIFI_PASSWORD` | точка доступа 2.4 ГГц |
 | `IOT_HOST` | пусто | адрес брокера; пусто — IoT-процесс не подключается |
+| `IOT_TRANSPORT` | `MQTT` | транспорт: `MQTT` (`1`) или `COAP` (`2`) |
 | `IOT_PORT` | 1883 | порт MQTT |
+| `IOT_COAP_DTLS` | 1 | для `COAP`: `1` — DTLS 1.2 PSK (`coaps`), `0` — plain UDP (`coap`) |
+| `IOT_COAP_PORT` | 5684 / 5683 | порт CoAP (по умолчанию `5684` при DTLS, `5683` без DTLS) |
 | `IOT_PRODUCT`, `IOT_DEVICE` | пусто | идентификаторы продукта и устройства |
 | `IOT_TOKEN` | пусто | access token устройства |
 | `IOT_TLS` | 0 | `1` — TLS (ключи и CA в проект не входят) |
@@ -531,6 +554,15 @@ kUart.begin(115'200u, Uart::RxMode::Interrupt);
 
 Размеры FLASH и RAM печатает линкер при сборке (`-Wl,--print-memory-usage`).
 Во время работы образ занимает `storageUsedBytes` (см. телеметрию), SRAM — 128 КБ.
+При выключении неиспользуемого транспорта `--gc-sections` полностью исключает его код и буферы (включая mbedTLS и 20 КБ пул DTLS).
+
+Сравнение сборок `hello_rtos` (Debug `-Og`, ARM GCC 15.2.1, регион FLASH 384 КБ кода / 512 КБ всего, RAM 128 КБ):
+
+| Вариант сборки | Флаги CMake / `#define` | FLASH | % FLASH (384 КБ) | RAM (`.data` + `.bss`) | % RAM (128 КБ) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **CoAP plain UDP** (`:5683`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=0` | 98 372 Б | 25.0 % | 23 768 Б | 18.1 % |
+| **MQTT 5.0** (`:1883`) | `IOT_TRANSPORT=MQTT` | 105 340 Б | 26.8 % | 24 024 Б | 18.3 % |
+| **CoAP + DTLS 1.2 PSK** (`:5684`) | `IOT_TRANSPORT=COAP`, `IOT_COAP_DTLS=1` | 137 112 Б | 34.9 % | 46 264 Б | 35.3 % |
 
 ## Под другую плату или чип
 
@@ -564,5 +596,6 @@ kUart.begin(115'200u, Uart::RxMode::Interrupt);
 
 * scmRTOS 5.2.0 — MIT, `third_party/scmrtos/` (ядро и порт Cortex-M4F GCC).
 * ETL — MIT, `third_party/etl/` (header-only).
+* mbedTLS 3.6.8 — Apache-2.0 OR GPL-2.0-or-later, `third_party/mbedtls/` (урезанный набор под DTLS 1.2 PSK).
 * doctest — MIT, `third_party/doctest/doctest.h`.
 * CMSIS Core и `stm32f4xx.h` взяты из `scmrtos-sample-projects`.

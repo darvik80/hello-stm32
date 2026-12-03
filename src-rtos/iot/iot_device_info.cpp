@@ -28,7 +28,7 @@ MqttStatus publish_device_info_and_request_desired(IotClient& iot,
 {
     char buf[320];
     const etl::string_view json = format_device_info_json(
-        buf, sizeof buf, info, iot.topics().product_id(), iot.topics().device_id());
+        buf, sizeof buf, info, iot.product_id(), iot.device_id());
     if (json.empty()) return MqttStatus::PacketTooLarge;
 
     const MqttStatus st = iot.publish_attributes(json, Mqtt5Qos::AtLeastOnce);

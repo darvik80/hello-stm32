@@ -128,7 +128,6 @@ add_executable(hello_rtos
   src-rtos/main.cpp
   src-rtos/driver/uart.cpp
   src-rtos/esp-at/esp_at.cpp
-  src-rtos/esp-at/esp_at_bridge.cpp
   src-rtos/esp-at/esp_at_driver.cpp
   src-rtos/esp-at/esp_at_ipd.cpp
   src-rtos/esp-at/esp_at_stream.cpp
@@ -136,9 +135,14 @@ add_executable(hello_rtos
   src-rtos/mqtt/mqtt_codec.cpp
   src-rtos/mqtt/mqtt_frame.cpp
   src-rtos/mqtt/mqtt_client.cpp
+  src-rtos/coap/coap_codec.cpp
+  src-rtos/coap/coap_client.cpp
+  src-rtos/tls/dtls_psk_stream.cpp
+  src-rtos/tls/mbedtls_port.cpp
   src-rtos/iot/iot_json.cpp
   src-rtos/iot/iot_rpc.cpp
   src-rtos/iot/iot_client.cpp
+  src-rtos/iot/iot_coap_client.cpp
   src-rtos/iot/iot_device_info.cpp
   src-rtos/iot/iot_log_sink.cpp
   src-rtos/iot/iot_metrics.cpp
@@ -160,6 +164,43 @@ add_executable(hello_rtos
   ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target_asm.S
 )
 configure_fw_target(hello_rtos)
+
+#------------------------------------------------------------------------------
+# mbedTLS 3.6 (third_party/mbedtls) for DTLS 1.2 PSK on CoAPS (:5684).
+# Configuration: src-rtos/tls/mbedtls_config.h. Only the library sources that
+# the PSK-only configuration uses are listed; the rest of the library is not
+# built. Upstream: mbedtls-3.6.8 (Apache-2.0 OR GPL-2.0-or-later, see LICENSE).
+#------------------------------------------------------------------------------
+set(MBEDTLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls)
+set(MBEDTLS_SOURCES
+  ${MBEDTLS_DIR}/library/aes.c
+  ${MBEDTLS_DIR}/library/ccm.c
+  ${MBEDTLS_DIR}/library/cipher.c
+  ${MBEDTLS_DIR}/library/cipher_wrap.c
+  ${MBEDTLS_DIR}/library/constant_time.c
+  ${MBEDTLS_DIR}/library/ctr_drbg.c
+  ${MBEDTLS_DIR}/library/entropy.c
+  ${MBEDTLS_DIR}/library/entropy_poll.c
+  ${MBEDTLS_DIR}/library/error.c
+  ${MBEDTLS_DIR}/library/md.c
+  ${MBEDTLS_DIR}/library/memory_buffer_alloc.c
+  ${MBEDTLS_DIR}/library/oid.c
+  ${MBEDTLS_DIR}/library/platform.c
+  ${MBEDTLS_DIR}/library/platform_util.c
+  ${MBEDTLS_DIR}/library/sha256.c
+  ${MBEDTLS_DIR}/library/ssl_ciphersuites.c
+  ${MBEDTLS_DIR}/library/ssl_client.c
+  ${MBEDTLS_DIR}/library/ssl_msg.c
+  ${MBEDTLS_DIR}/library/ssl_tls.c
+  ${MBEDTLS_DIR}/library/ssl_tls12_client.c
+  ${MBEDTLS_DIR}/library/ssl_tls12_server.c
+)
+target_sources(hello_rtos PRIVATE ${MBEDTLS_SOURCES})
+target_include_directories(hello_rtos PRIVATE
+  ${MBEDTLS_DIR}/include
+  ${MBEDTLS_DIR}/library
+)
+target_compile_definitions(hello_rtos PRIVATE MBEDTLS_CONFIG_FILE="tls/mbedtls_config.h")
 
 # Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
 target_include_directories(hello_rtos PRIVATE
@@ -222,7 +263,7 @@ foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
   endif()
 endforeach()
 
-foreach(_var IOT_PORT IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
+foreach(_var IOT_PORT IOT_COAP_PORT IOT_COAP_DTLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
   set(${_var} "" CACHE STRING "Cogitor IoT ${_var}")
   if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
     set(${_var} "$ENV{${_var}}")
@@ -231,6 +272,16 @@ foreach(_var IOT_PORT IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
     target_compile_definitions(hello_rtos PRIVATE ${_var}_VALUE=${${_var}})
   endif()
 endforeach()
+
+set(IOT_TRANSPORT "" CACHE STRING "Cogitor IoT transport: MQTT (1) or COAP (2)")
+if(IOT_TRANSPORT STREQUAL "" AND NOT "$ENV{IOT_TRANSPORT}" STREQUAL "")
+  set(IOT_TRANSPORT "$ENV{IOT_TRANSPORT}")
+endif()
+if(IOT_TRANSPORT STREQUAL "COAP" OR IOT_TRANSPORT STREQUAL "coap" OR IOT_TRANSPORT STREQUAL "2")
+  target_compile_definitions(hello_rtos PRIVATE IOT_TRANSPORT=2)
+elseif(IOT_TRANSPORT STREQUAL "MQTT" OR IOT_TRANSPORT STREQUAL "mqtt" OR IOT_TRANSPORT STREQUAL "1")
+  target_compile_definitions(hello_rtos PRIVATE IOT_TRANSPORT=1)
+endif()
 
 #------------------------------------------------------------------------------
 # Optional "build + flash" targets via OpenOCD.

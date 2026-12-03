@@ -65,6 +65,7 @@ public:
         char             host[kHostCap] = {};
         uint16_t         port        = 0;
         bool             tls         = false;
+        bool             udp         = false;
 
         // Send / Command on a connection
         int              conn        = -1;
@@ -89,6 +90,9 @@ public:
     /** @brief Open the MQTT stream (TLS or plain TCP) on connection 4. */
     bool mqtt_open(etl::string_view host, uint16_t port, bool tls, uint32_t timeout_ms);
 
+    /** @brief Open a UDP datagram socket on connection 4 (e.g. for CoAP). */
+    bool udp_open(etl::string_view host, uint16_t port, uint32_t timeout_ms);
+
     /** @brief Close the MQTT stream. */
     bool mqtt_close();
 
@@ -106,6 +110,9 @@ public:
 
     /** @brief Copy buffered MQTT payload into @p dst; 0 when none is buffered. */
     size_t mqtt_read(uint8_t* dst, size_t cap);
+
+    /** @brief Pop one complete UDP datagram into @p dst; 0 when none is buffered. */
+    size_t udp_read(uint8_t* dst, size_t cap);
 
     /** @brief true once the MQTT connection was closed by the peer or the link. */
     bool mqtt_closed() const noexcept { return mqtt_closed_; }

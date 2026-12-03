@@ -23,7 +23,7 @@ public:
     static constexpr uint32_t kRetryMs         = 30000u;    // 30 s when unsynced
     static constexpr int64_t  kMaxRttMs        = 30000;
 
-    explicit constexpr IotNtp(uint32_t resync_interval_ms = kDefaultResyncMs) noexcept
+    explicit IotNtp(uint32_t resync_interval_ms = kDefaultResyncMs) noexcept
         : resync_interval_ms_(resync_interval_ms)
     {
     }

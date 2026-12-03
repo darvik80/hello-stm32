@@ -49,6 +49,77 @@ using AttributeResponseCallback = etl::delegate<void(etl::string_view request_id
 using NtpResponseCallback       = etl::delegate<void(const NtpResponse&)>;
 
 /**
+ * @brief Transport-independent interface for Cogitor IoT Platform (protocol v1).
+ *
+ * Implemented by IotMqttClient (MQTT 5.0 over TCP/TLS) and IotCoapClient
+ * (CoAP RFC 7252 + Observe RFC 7641 over UDP).
+ */
+class IotClient {
+public:
+    virtual ~IotClient() = default;
+
+    virtual MqttStatus connect(uint32_t timeout_ms = kMqttAckTimeoutMs) = 0;
+    virtual MqttStatus poll(uint32_t timeout_ms)                        = 0;
+    virtual MqttStatus disconnect()                                     = 0;
+    virtual bool       connected() const noexcept                       = 0;
+
+    //--- Uplink publishing ---
+    virtual MqttStatus publish_telemetry(etl::string_view json,
+                                         Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce)  = 0;
+    virtual MqttStatus publish_attributes(etl::string_view json,
+                                          Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) = 0;
+    virtual MqttStatus publish_events(etl::string_view json,
+                                      Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce)     = 0;
+    virtual MqttStatus publish_logs(etl::string_view json,
+                                    Mqtt5Qos qos = Mqtt5Qos::AtMostOnce)        = 0;
+
+    /// Request reported and/or desired attributes from the platform.
+    virtual MqttStatus request_attributes(bool reported_all,
+                                          bool desired_all,
+                                          Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) = 0;
+
+    /// Send an NTP time-sync request.
+    virtual MqttStatus request_ntp(int64_t device_send_time_ms,
+                                   etl::string<16>* out_req_id = nullptr,
+                                   Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce)        = 0;
+
+    /// Send an RPC response.
+    virtual MqttStatus respond_rpc(etl::string_view request_id,
+                                   int code,
+                                   etl::string_view message,
+                                   etl::string_view data_json = {},
+                                   Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce)        = 0;
+
+    //--- Registration & callbacks ---
+    RpcRegistry&       rpc() noexcept       { return rpc_; }
+    const RpcRegistry& rpc() const noexcept { return rpc_; }
+
+    void set_attribute_update_callback(AttributeUpdateCallback cb) noexcept { on_attr_update_ = cb; }
+    void set_attribute_response_callback(AttributeResponseCallback cb) noexcept { on_attr_response_ = cb; }
+    void set_ntp_response_callback(NtpResponseCallback cb) noexcept { on_ntp_response_ = cb; }
+
+    virtual etl::string_view product_id() const noexcept = 0;
+    virtual etl::string_view device_id() const noexcept  = 0;
+
+protected:
+    struct PendingRpc {
+        bool                              active = false;
+        etl::string<kIotRpcIdMax>         id;
+        etl::string<kIotRpcMethodMax>     method;
+        etl::string<kIotRpcParamsMax>     params;
+    };
+
+    void dispatch_pending_rpc();
+
+    RpcRegistry               rpc_;
+    PendingRpc                pending_rpc_;
+    uint32_t                  next_req_id_ = 1;
+    AttributeUpdateCallback   on_attr_update_;
+    AttributeResponseCallback on_attr_response_;
+    NtpResponseCallback       on_ntp_response_;
+};
+
+/**
  * @brief Cogitor IoT Platform device client (protocol v1) over MqttClient.
  *
  * Adapted from embed-framework's cogitor_iot for STM32F4 + scmRTOS + ETL:
@@ -60,75 +131,49 @@ using NtpResponseCallback       = etl::delegate<void(const NtpResponse&)>;
  *     poll() right after MqttClient::poll() returns, so RPC handlers can call
  *     respond_rpc() / publish_attributes() without hitting MqttStatus::Busy.
  */
-class IotClient {
+class IotMqttClient final : public IotClient {
 public:
-    IotClient(MqttClient& mqtt, const IotConfig& cfg) noexcept;
+    IotMqttClient(MqttClient& mqtt, const IotConfig& cfg) noexcept;
 
-    /// Connect to the broker with Cogitor auth + LWT, and subscribe downstream.
-    MqttStatus connect(uint32_t timeout_ms = kMqttAckTimeoutMs);
+    MqttStatus connect(uint32_t timeout_ms = kMqttAckTimeoutMs) override;
+    MqttStatus poll(uint32_t timeout_ms) override;
+    MqttStatus disconnect() override;
+    bool       connected() const noexcept override { return mqtt_.connected(); }
 
-    /// Pump MQTT and dispatch any queued inbound RPC request.
-    MqttStatus poll(uint32_t timeout_ms);
+    MqttStatus publish_telemetry(etl::string_view json,
+                                 Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
+    MqttStatus publish_attributes(etl::string_view json,
+                                  Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
+    MqttStatus publish_events(etl::string_view json,
+                              Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
+    MqttStatus publish_logs(etl::string_view json,
+                            Mqtt5Qos qos = Mqtt5Qos::AtMostOnce) override;
 
-    /// Graceful disconnect.
-    MqttStatus disconnect();
-
-    bool connected() const noexcept { return mqtt_.connected(); }
-
-    //--- Uplink publishing ---
-    MqttStatus publish_telemetry(etl::string_view json, Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
-    MqttStatus publish_attributes(etl::string_view json, Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
-    MqttStatus publish_events(etl::string_view json, Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
-    MqttStatus publish_logs(etl::string_view json, Mqtt5Qos qos = Mqtt5Qos::AtMostOnce);
-
-    /// Request reported and/or desired attributes from the platform.
     MqttStatus request_attributes(bool reported_all,
                                   bool desired_all,
-                                  Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
+                                  Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
 
-    /// Send an NTP time-sync request on `v1/me/n/req` (or full equivalent).
     MqttStatus request_ntp(int64_t device_send_time_ms,
                            etl::string<16>* out_req_id = nullptr,
-                           Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
+                           Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
 
-    /// Send an RPC response on `v1/me/r/res` (or full equivalent).
     MqttStatus respond_rpc(etl::string_view request_id,
                            int code,
                            etl::string_view message,
                            etl::string_view data_json = {},
-                           Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce);
-
-    //--- Registration & callbacks ---
-    RpcRegistry&       rpc() noexcept       { return rpc_; }
-    const RpcRegistry& rpc() const noexcept { return rpc_; }
-
-    void set_attribute_update_callback(AttributeUpdateCallback cb) noexcept { on_attr_update_ = cb; }
-    void set_attribute_response_callback(AttributeResponseCallback cb) noexcept { on_attr_response_ = cb; }
-    void set_ntp_response_callback(NtpResponseCallback cb) noexcept { on_ntp_response_ = cb; }
+                           Mqtt5Qos qos = Mqtt5Qos::AtLeastOnce) override;
 
     const IotTopics& topics() const noexcept { return topics_; }
+    etl::string_view product_id() const noexcept override { return cfg_.product_id; }
+    etl::string_view device_id() const noexcept override  { return cfg_.device_id; }
 
 private:
-    struct PendingRpc {
-        bool                              active = false;
-        etl::string<kIotRpcIdMax>         id;
-        etl::string<kIotRpcMethodMax>     method;
-        etl::string<kIotRpcParamsMax>     params;
-    };
-
     void on_mqtt_publish(const Mqtt5Publish& msg);
     MqttStatus publish_raw(etl::string_view topic, etl::string_view json, Mqtt5Qos qos);
-    void dispatch_pending_rpc();
 
     MqttClient&               mqtt_;
     IotConfig                 cfg_;
     IotTopics                 topics_;
-    RpcRegistry               rpc_;
-    PendingRpc                pending_rpc_;
-    uint32_t                  next_req_id_ = 1;
-    AttributeUpdateCallback   on_attr_update_;
-    AttributeResponseCallback on_attr_response_;
-    NtpResponseCallback       on_ntp_response_;
 };
 
 } // namespace cogitor::iot

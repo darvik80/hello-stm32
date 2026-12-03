@@ -69,6 +69,58 @@ bool EspAtMqttStream::write(const uint8_t* head, size_t head_len,
 }
 
 //------------------------------------------------------------------------------
+// EspAtUdpStream
+//------------------------------------------------------------------------------
+
+EspAtUdpStream::EspAtUdpStream(EspAtDriver& driver) noexcept
+    : driver_(driver)
+{
+}
+
+bool EspAtUdpStream::open(etl::string_view host, uint16_t port, uint32_t timeout_ms)
+{
+    if (open_) close();
+    open_ = driver_.udp_open(host, port, timeout_ms);
+    return open_;
+}
+
+void EspAtUdpStream::close()
+{
+    if (open_) driver_.mqtt_close();
+    open_ = false;
+}
+
+int EspAtUdpStream::read(uint8_t* dst, size_t cap, uint32_t timeout_ms)
+{
+    if (!open_) return -1;
+
+    const uint32_t start = now_ms();
+    for (;;) {
+        if (const size_t n = driver_.udp_read(dst, cap)) {
+            return static_cast<int>(n);
+        }
+        if (driver_.mqtt_closed()) {
+            open_ = false;
+            return -1;
+        }
+        const uint32_t elapsed = now_ms() - start;
+        if (elapsed >= timeout_ms) return 0;
+        driver_.mqtt_wait(timeout_ms - elapsed);
+    }
+}
+
+bool EspAtUdpStream::write(const uint8_t* head, size_t head_len,
+                           const uint8_t* tail, size_t tail_len)
+{
+    if (!open_) return false;
+    if (!driver_.mqtt_write(head, head_len, tail, tail_len)) {
+        open_ = false;
+        return false;
+    }
+    return true;
+}
+
+//------------------------------------------------------------------------------
 // EspAtHttpTransport
 //------------------------------------------------------------------------------
 

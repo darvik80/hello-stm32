@@ -63,34 +63,38 @@ public:
         __attribute__((format(printf, 1, 2)));
 };
 
-#define LOG_TRACE(mod, fmt, ...)                                      \
-    do {                                                              \
-        if constexpr (static_cast<int>(LogLevel::Trace) >= LOG_MIN_LEVEL) \
-            Log::write(LogLevel::Trace, (mod), (fmt), ##__VA_ARGS__); \
+namespace detail {
+constexpr bool log_enabled(int level, int min_level) noexcept { return level >= min_level; }
+} // namespace detail
+
+#define LOG_TRACE(mod, fmt, ...)                                                   \
+    do {                                                                           \
+        if constexpr (detail::log_enabled(static_cast<int>(LogLevel::Trace), LOG_MIN_LEVEL)) \
+            Log::write(LogLevel::Trace, (mod), (fmt), ##__VA_ARGS__);              \
     } while (0)
 
-#define LOG_DEBUG(mod, fmt, ...)                                      \
-    do {                                                              \
-        if constexpr (static_cast<int>(LogLevel::Debug) >= LOG_MIN_LEVEL) \
-            Log::write(LogLevel::Debug, (mod), (fmt), ##__VA_ARGS__); \
+#define LOG_DEBUG(mod, fmt, ...)                                                   \
+    do {                                                                           \
+        if constexpr (detail::log_enabled(static_cast<int>(LogLevel::Debug), LOG_MIN_LEVEL)) \
+            Log::write(LogLevel::Debug, (mod), (fmt), ##__VA_ARGS__);              \
     } while (0)
 
-#define LOG_INFO(mod, fmt, ...)                                       \
-    do {                                                              \
-        if constexpr (static_cast<int>(LogLevel::Info) >= LOG_MIN_LEVEL) \
-            Log::write(LogLevel::Info, (mod), (fmt), ##__VA_ARGS__);  \
+#define LOG_INFO(mod, fmt, ...)                                                    \
+    do {                                                                           \
+        if constexpr (detail::log_enabled(static_cast<int>(LogLevel::Info), LOG_MIN_LEVEL)) \
+            Log::write(LogLevel::Info, (mod), (fmt), ##__VA_ARGS__);               \
     } while (0)
 
-#define LOG_WARN(mod, fmt, ...)                                       \
-    do {                                                              \
-        if constexpr (static_cast<int>(LogLevel::Warn) >= LOG_MIN_LEVEL) \
-            Log::write(LogLevel::Warn, (mod), (fmt), ##__VA_ARGS__);  \
+#define LOG_WARN(mod, fmt, ...)                                                    \
+    do {                                                                           \
+        if constexpr (detail::log_enabled(static_cast<int>(LogLevel::Warn), LOG_MIN_LEVEL)) \
+            Log::write(LogLevel::Warn, (mod), (fmt), ##__VA_ARGS__);               \
     } while (0)
 
-#define LOG_CRIT(mod, fmt, ...)                                       \
-    do {                                                              \
-        if constexpr (static_cast<int>(LogLevel::Crit) >= LOG_MIN_LEVEL) \
-            Log::write(LogLevel::Crit, (mod), (fmt), ##__VA_ARGS__);  \
+#define LOG_CRIT(mod, fmt, ...)                                                    \
+    do {                                                                           \
+        if constexpr (detail::log_enabled(static_cast<int>(LogLevel::Crit), LOG_MIN_LEVEL)) \
+            Log::write(LogLevel::Crit, (mod), (fmt), ##__VA_ARGS__);               \
     } while (0)
 
 #endif

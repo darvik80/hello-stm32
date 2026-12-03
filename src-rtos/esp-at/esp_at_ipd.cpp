@@ -31,6 +31,11 @@ void EspAtIpdParser::reset() noexcept
     head_          = 0;
     tail_          = 0;
     count_         = 0;
+    dgram_drop_    = false;
+    dgram_cur_len_ = 0;
+    dgram_head_    = 0;
+    dgram_tail_    = 0;
+    dgram_count_   = 0;
     cur_len_       = 0;
     line_len_      = 0;
     line_ready_    = false;
@@ -60,6 +65,24 @@ size_t EspAtIpdParser::read_payload(uint8_t* dst, size_t cap) noexcept
     }
     count_ -= n;
     return n;
+}
+
+size_t EspAtIpdParser::read_datagram(uint8_t* dst, size_t cap) noexcept
+{
+    if (dgram_count_ == 0) return 0;
+    const uint16_t dlen = dgram_lens_[dgram_tail_];
+    dgram_tail_         = (dgram_tail_ + 1u) % kDgramCap;
+    --dgram_count_;
+
+    const size_t avail = (dlen <= count_) ? dlen : count_;
+    const size_t copy  = (dst && cap > 0) ? ((cap < avail) ? cap : avail) : 0;
+    for (size_t i = 0; i < avail; ++i) {
+        const uint8_t b = ring_[tail_];
+        tail_           = (tail_ + 1u) % kPayloadCap;
+        if (i < copy) dst[i] = b;
+    }
+    count_ -= avail;
+    return copy;
 }
 
 void EspAtIpdParser::finish_line() noexcept
@@ -163,8 +186,19 @@ void EspAtIpdParser::http_deliver() noexcept
 void EspAtIpdParser::feed(uint8_t byte) noexcept
 {
     if (state_ == State::IpdData) {
-        push_payload(byte);
+        if (!dgram_mode_) {
+            push_payload(byte);
+        } else if (!dgram_drop_) {
+            push_payload(byte);
+        } else {
+            ++dropped_;
+        }
         if (--ipd_rem_ == 0) {
+            if (dgram_mode_ && !dgram_drop_) {
+                dgram_lens_[dgram_head_] = dgram_cur_len_;
+                dgram_head_              = (dgram_head_ + 1u) % kDgramCap;
+                ++dgram_count_;
+            }
             state_ = State::Text;
         }
         return;
@@ -205,6 +239,13 @@ void EspAtIpdParser::feed(uint8_t byte) noexcept
             if (ipd_rem_ == 0) {
                 state_ = State::Text;
             } else if (stream_conn_id_ < 0 || ipd_conn_id_ == stream_conn_id_) {
+                if (dgram_mode_) {
+                    const bool fits = (ipd_rem_ <= (kPayloadCap - count_)) &&
+                                      (dgram_count_ < kDgramCap) &&
+                                      (ipd_rem_ <= 0xFFFFu);
+                    dgram_drop_    = !fits;
+                    dgram_cur_len_ = fits ? static_cast<uint16_t>(ipd_rem_) : 0;
+                }
                 state_ = State::IpdData;
             } else {
                 http_reset();

@@ -57,7 +57,7 @@ const char* kind_name(EspAtDriver::Kind k) noexcept
 {
     switch (k) {
     case EspAtDriver::Kind::Bringup:  return "bringup";
-    case EspAtDriver::Kind::MqttOpen: return "mqtt open";
+    case EspAtDriver::Kind::MqttOpen: return "stream open";
     case EspAtDriver::Kind::Command:  return "command";
     case EspAtDriver::Kind::Send:     return "send";
     default:                          return "request";
@@ -109,10 +109,34 @@ bool EspAtDriver::mqtt_open(etl::string_view host, uint16_t port, bool tls, uint
     r.kind = Kind::MqttOpen;
     const size_t n = (host.size() < kHostCap - 1u) ? host.size() : (kHostCap - 1u);
     std::memcpy(r.host, host.data(), n);
-    r.host[n]   = '\0';
-    r.port      = port;
-    r.tls       = tls;
+    r.host[n]    = '\0';
+    r.port       = port;
+    r.tls        = tls;
+    r.udp        = false;
     r.timeout_ms = timeout_ms;
+    {
+        IrqLock lock;
+        parser_.set_datagram_mode(false);
+    }
+    if (!submit(r)) return false;
+    return await(r);
+}
+
+bool EspAtDriver::udp_open(etl::string_view host, uint16_t port, uint32_t timeout_ms)
+{
+    Request& r = req_open_;
+    r.kind = Kind::MqttOpen;
+    const size_t n = (host.size() < kHostCap - 1u) ? host.size() : (kHostCap - 1u);
+    std::memcpy(r.host, host.data(), n);
+    r.host[n]    = '\0';
+    r.port       = port;
+    r.tls        = false;
+    r.udp        = true;
+    r.timeout_ms = timeout_ms;
+    {
+        IrqLock lock;
+        parser_.set_datagram_mode(true);
+    }
     if (!submit(r)) return false;
     return await(r);
 }
@@ -173,6 +197,12 @@ size_t EspAtDriver::mqtt_read(uint8_t* dst, size_t cap)
 {
     IrqLock lock;
     return parser_.read_payload(dst, cap);
+}
+
+size_t EspAtDriver::udp_read(uint8_t* dst, size_t cap)
+{
+    IrqLock lock;
+    return parser_.read_datagram(dst, cap);
 }
 
 bool EspAtDriver::mqtt_wait(uint32_t timeout_ms)
@@ -550,8 +580,13 @@ void EspAtDriver::step_done(bool ok, uint32_t now)
         break;
 
     case Kind::MqttOpen: {
-        const uint8_t cipstart_step = r.tls ? 2 : 0;
+        // TLS: SSLCCONF, SNI, CIPSTART. UDP: CIPCLOSE (clears a stale link 4), CIPSTART.
+        const uint8_t cipstart_step = r.tls ? 2 : (r.udp ? 1 : 0);
         if (step_ == cipstart_step) {
+            // The CIPCLOSE above (UDP) makes the module print "4,CLOSED" for the old link;
+            // that line can arrive after start_next() cleared the flag. The link is new
+            // once CIPSTART is accepted, so the stale close is dropped here.
+            if (ok) mqtt_closed_ = false;
             finish(ok);
         } else {
             ++step_;                          // SSLCCONF / SNI replies are not checked
@@ -652,6 +687,16 @@ void EspAtDriver::prepare_step()
         } else if (r.tls && step_ == 1) {
             std::snprintf(r.cmd, sizeof r.cmd, "AT+CIPSSLCSNI=%d,\"%s\"",
                           static_cast<int>(kMqttConnId), r.host);
+        } else if (r.udp && step_ == 0) {
+            // Link 4 can still hold a session from before an MCU reset (the ESP32 keeps
+            // running and would answer CIPSTART with ERROR). Reply is not checked.
+            std::snprintf(r.cmd, sizeof r.cmd, "AT+CIPCLOSE=%d", static_cast<int>(kMqttConnId));
+        } else if (r.udp) {
+            // ESP-AT requires <local port> (1..65535) and <UDP mode> (0 = fixed remote peer).
+            std::snprintf(r.cmd, sizeof r.cmd, "AT+CIPSTART=%d,\"UDP\",\"%s\",%u,56830,0",
+                          static_cast<int>(kMqttConnId), r.host, static_cast<unsigned>(r.port));
+            step_timeout_ = r.timeout_ms;
+            ok_extra_     = "ALREADY CONNECTED";
         } else {
             std::snprintf(r.cmd, sizeof r.cmd, "AT+CIPSTART=%d,\"%s\",\"%s\",%u",
                           static_cast<int>(kMqttConnId), r.tls ? "SSL" : "TCP",

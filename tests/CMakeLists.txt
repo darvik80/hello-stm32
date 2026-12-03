@@ -39,6 +39,7 @@ add_executable(host_tests
   mqtt_codec_test.cpp
   mqtt_client_test.cpp
   iot_client_test.cpp
+  coap_test.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_router.cpp
@@ -51,9 +52,12 @@ add_executable(host_tests
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_codec.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_frame.cpp
   ${FIRMWARE_ROOT}/src-rtos/mqtt/mqtt_client.cpp
+  ${FIRMWARE_ROOT}/src-rtos/coap/coap_codec.cpp
+  ${FIRMWARE_ROOT}/src-rtos/coap/coap_client.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_json.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_rpc.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_client.cpp
+  ${FIRMWARE_ROOT}/src-rtos/iot/iot_coap_client.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_device_info.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_log_sink.cpp
   ${FIRMWARE_ROOT}/src-rtos/iot/iot_metrics.cpp

@@ -2,6 +2,7 @@
 #define ESP_UART_H
 
 #include <cstdint>
+#include <new>
 
 #include "utils/dma_rx_ring.h"
 #include "utils/rx_ring.h"
@@ -35,6 +36,11 @@ public:
     explicit EspUart(RxStrategy strategy = RxStrategy::Interrupt) noexcept
         : strategy_(strategy)
     {
+        if (strategy_ == RxStrategy::Dma) {
+            new (&dma_rx_) DmaRxRing();
+        } else {
+            new (&rx_) RxRing();
+        }
     }
 
     /** @brief Enable clocks, configure PC10/PC11, arm the selected RX path, and become the ISR target. */
@@ -97,11 +103,11 @@ private:
 
     uint32_t baud_ = 115200u;
 
-    // Byte-interrupt path: producer is the RX ISR, consumer the AT process.
-    RxRing rx_;
-
-    // DMA path: producer is the DMA stream, the index is advanced per burst.
-    DmaRxRing dma_rx_;
+    // Only one RX strategy is active at a time; share storage between the two rings.
+    union {
+        RxRing    rx_;     ///< Byte-interrupt path: producer is the RX ISR.
+        DmaRxRing dma_rx_; ///< DMA path: producer is DMA1 Stream1, index advanced per burst.
+    };
 };
 
 #endif

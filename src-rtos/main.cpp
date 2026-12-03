@@ -29,13 +29,21 @@
 #include "esp-at/esp_uart.h"
 #include "iot/iot_client.h"
 #include "iot/iot_config.h"
+#if IOT_TRANSPORT == IOT_TRANSPORT_COAP
+#include "coap/coap_client.h"
+#include "iot/iot_coap_client.h"
+#if IOT_COAP_DTLS_VALUE
+#include "tls/dtls_psk_stream.h"
+#endif
+#else
+#include "mqtt/mqtt_client.h"
+#endif
 #include "iot/iot_device_info.h"
 #include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
 #include "iot/iot_ntp.h"
 #include "log.h"
-#include "mqtt/mqtt_client.h"
 #include "service/blink_service.h"
 #include "service/led_service.h"
 #include "web/web_server.h"
@@ -59,7 +67,7 @@ LedService   g_led_web("web-led", Pin(Pin::Port::A, 1), true);
 // Process types. Template stack size is in BYTES. Lower pr number = higher priority.
 //------------------------------------------------------------------------------
 typedef OS::process<OS::pr0, 256>  TProcTick;
-typedef OS::process<OS::pr1, 1024> TProcBlink;
+typedef OS::process<OS::pr1, 384>  TProcBlink;
 typedef OS::process<OS::pr2, 2048> TProcEsp;
 typedef OS::process<OS::pr3, 3072> TProcHttp;
 typedef OS::process<OS::pr4, 4096> TProcIot;
@@ -306,11 +314,26 @@ constexpr cogitor::iot::DeviceInfoData kDeviceInfo{};
 constexpr EspUart::RxStrategy kEspRxStrategy = EspUart::RxStrategy::Dma;
 EspUart                    g_esp_uart(kEspRxStrategy);
 EspAtDriver                g_esp_driver(g_esp_uart, esp_rx_event);
-EspAtMqttStream            g_mqtt_stream(g_esp_driver, cogitor::iot::kIotUseTls);
 EspAtHttpTransport         g_web_transport(g_esp_driver);
 WebServer                  g_web_server(g_web_transport, g_led_web);
+#if IOT_TRANSPORT == IOT_TRANSPORT_COAP
+EspAtUdpStream             g_coap_stream(g_esp_driver);
+#if IOT_COAP_DTLS_VALUE
+// CoAPS: DTLS 1.2 PSK over the same UDP datagram link (identity/key per the platform rules).
+constexpr cogitor::iot::IotConfig kIotCfg = cogitor::iot::make_iot_config();
+cogitor::tls::DtlsPskStream g_coap_dtls(g_coap_stream,
+                                        kIotCfg.product_id, kIotCfg.device_id, kIotCfg.access_token,
+                                        rtos_now_ms);
+CoapClient                 g_coap_client(g_coap_dtls, rtos_now_ms);
+#else
+CoapClient                 g_coap_client(g_coap_stream, rtos_now_ms);
+#endif
+cogitor::iot::IotCoapClient g_iot_client(g_coap_client, cogitor::iot::make_iot_config());
+#else
+EspAtMqttStream            g_mqtt_stream(g_esp_driver, cogitor::iot::kIotUseTls);
 MqttClient                 g_mqtt_client(g_mqtt_stream, rtos_now_ms);
-cogitor::iot::IotClient    g_iot_client(g_mqtt_client, cogitor::iot::make_iot_config());
+cogitor::iot::IotMqttClient g_iot_client(g_mqtt_client, cogitor::iot::make_iot_config());
+#endif
 cogitor::iot::IotMetrics   g_iot_metrics(10000u);
 cogitor::iot::IotNtp       g_iot_ntp(600000u);
 cogitor::iot::IotLogSink   g_iot_log_sink(false, log_sink_lock, log_sink_unlock);
