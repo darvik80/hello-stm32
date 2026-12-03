@@ -27,7 +27,7 @@ public:
 
     bool open(const char* ssid, const char* pass, int port,
               char* ip, uint16_t ip_cap) override;
-    bool receive(int& conn_id, char* path, uint16_t path_cap) override;
+    bool receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info) override;
     bool respond(int conn_id, const char* status, const char* ctype,
                  const char* body, uint32_t len) override;
     uint32_t link_speed() const override { return uart_.baud(); }

@@ -39,11 +39,12 @@ public:
     uint32_t speed      = 460800;
 
     /// Queue one request that the next receive() hands out on @p conn_id.
-    void expect(const char* path, int conn_id)
+    void expect(const char* path, int conn_id, const RequestInfo& info = RequestInfo{})
     {
         REQUIRE(scripted_ < kScripted);
         paths_[scripted_] = path;
         ids_[scripted_]   = conn_id;
+        infos_[scripted_] = info;
         ++scripted_;
     }
 
@@ -58,13 +59,14 @@ public:
         return open_result;
     }
 
-    bool receive(int& conn_id, char* path, uint16_t path_cap) override
+    bool receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info) override
     {
         if (popped_ == scripted_)
             return false;
         conn_id = ids_[popped_];
         std::strncpy(path, paths_[popped_], path_cap);
         path[path_cap - 1] = '\0';
+        if (info) *info = infos_[popped_];
         ++popped_;
         return true;
     }
@@ -89,6 +91,7 @@ public:
 private:
     const char* paths_[kScripted] = {};
     int         ids_[kScripted]   = {};
+    RequestInfo infos_[kScripted] = {};
     Reply       replies_[kLogged] = {};
     int         scripted_ = 0;
     int         popped_   = 0;
@@ -257,6 +260,26 @@ TEST_CASE("the served path is logged with its outcome")
     REQUIRE(server.serve_once("192.168.1.21"));
     CHECK(log_stub::count() == 1);
     CHECK(std::strstr(log_stub::last(), "GET /cat -> served") != nullptr);
+    CHECK(std::strstr(log_stub::last(), "(host=-, fwd-host=-, real-ip=-)") != nullptr);
+}
+
+TEST_CASE("the log names the original host from proxy and host headers")
+{
+    FakeTransport t;
+    FakeLed       led;
+    WebServer     server(t, led);
+    log_stub::reset();
+
+    RequestInfo info;
+    std::strcpy(info.host, "stm32.local");
+    std::strcpy(info.forwarded_host, "public.example.com");
+    std::strcpy(info.real_ip, "203.0.113.7");
+    t.expect("/ip", 3, info);
+
+    REQUIRE(server.serve_once("192.168.1.21"));
+    CHECK(std::strstr(log_stub::last(),
+                      "GET /ip -> served (host=stm32.local, fwd-host=public.example.com, "
+                      "real-ip=203.0.113.7)") != nullptr);
 }
 
 TEST_CASE("a transport that cannot send is reported, not hidden")

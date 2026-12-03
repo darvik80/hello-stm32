@@ -83,9 +83,9 @@ bool EspAtHttpTransport::open(const char* ssid, const char* pass, int port,
     return driver_.bringup(ssid, pass, port, ip, ip_cap);
 }
 
-bool EspAtHttpTransport::receive(int& conn_id, char* path, uint16_t path_cap)
+bool EspAtHttpTransport::receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info)
 {
-    return driver_.http_pop(conn_id, path, path_cap, kHttpWaitMs);
+    return driver_.http_pop(conn_id, path, path_cap, info, kHttpWaitMs);
 }
 
 bool EspAtHttpTransport::respond(int conn_id, const char* status, const char* ctype,

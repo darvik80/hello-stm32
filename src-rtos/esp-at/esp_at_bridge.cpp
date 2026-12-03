@@ -379,8 +379,9 @@ bool EspAtBridge::open(const char* ssid, const char* pass, int port,
     return true;
 }
 
-bool EspAtBridge::receive(int& conn_id, char* path, uint16_t path_cap)
+bool EspAtBridge::receive(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info)
 {
+    if (info) *info = RequestInfo{};   // legacy bridge does not parse request headers
     if (take_queued_request(conn_id, path, path_cap))
         return true;
 

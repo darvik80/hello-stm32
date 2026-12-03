@@ -9,6 +9,7 @@
 #include "etl/string_view.h"
 #include "esp_at_ipd.h"
 #include "esp_uart.h"
+#include "web_transport.h"
 
 /**
  * @brief Sole owner of the ESP32-C3 AT link (USART3), run as its own process.
@@ -35,6 +36,7 @@ public:
     static constexpr uint8_t kHttpSlots  = 4;
     static constexpr uint8_t kPathCap    = 64;
     static constexpr uint8_t kHostCap    = 64;
+    static constexpr uint8_t kInfoCap    = 64;   ///< Stored length of each HTTP header value.
     static constexpr uint16_t kCmdCap    = 192;
 
     enum class Kind : uint8_t { None, Bringup, MqttOpen, Command, Send };
@@ -111,8 +113,12 @@ public:
     /** @brief Wait up to one slice for MQTT data or close; returns true if data or close is pending. */
     bool mqtt_wait(uint32_t timeout_ms);
 
-    /** @brief Wait up to @p timeout_ms for an HTTP request; fills @p conn_id and @p path. */
-    bool http_pop(int& conn_id, char* path, uint16_t path_cap, uint32_t timeout_ms);
+    /**
+     * @brief Wait up to @p timeout_ms for an HTTP request; fills @p conn_id, @p path and,
+     *        when @p info is non-null, the request's host and proxy headers.
+     */
+    bool http_pop(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info,
+                  uint32_t timeout_ms);
 
     /** @brief true after a successful bringup(). */
     bool ready() const noexcept { return ready_; }
@@ -126,7 +132,7 @@ public:
 private:
     enum class Phase : uint8_t { Idle, Reply, Retry, Prompt, SendOk };
 
-    static void on_http_line(int conn_id, etl::string_view first_line, void* ctx);
+    static void on_http_head(int conn_id, const HttpHead& head, void* ctx);
 
     void service(uint32_t now);
     void drain(uint32_t now);
@@ -140,7 +146,7 @@ private:
     void finish(bool ok);
     void prepare_step();
     void write_cmd(const char* text);
-    void queue_http(int conn_id, etl::string_view first_line);
+    void queue_http(int conn_id, const HttpHead& head);
     void capture_ip(etl::string_view line) noexcept;
 
     bool submit(Request& r);
@@ -174,6 +180,9 @@ private:
     struct HttpPending {
         int  conn_id = -1;
         char path[kPathCap] = {};
+        char host[kInfoCap] = {};
+        char forwarded_host[kInfoCap] = {};
+        char real_ip[kInfoCap]        = {};
     };
     HttpPending     http_q_[kHttpSlots] = {};
     uint8_t         http_head_ = 0;

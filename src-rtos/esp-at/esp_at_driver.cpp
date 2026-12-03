@@ -76,7 +76,7 @@ void EspAtDriver::run()
     uart_.init();
     parser_.reset();
     parser_.set_stream_conn_id(kMqttConnId);
-    parser_.set_http_sink(&EspAtDriver::on_http_line, this);
+    parser_.set_http_sink(&EspAtDriver::on_http_head, this);
 
     for (;;) {
         wake_.wait(static_cast<timeout_t>(kTickMs));
@@ -187,7 +187,8 @@ bool EspAtDriver::mqtt_wait(uint32_t timeout_ms)
     return parser_.payload_available() || mqtt_closed_;
 }
 
-bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, uint32_t timeout_ms)
+bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, RequestInfo* info,
+                           uint32_t timeout_ms)
 {
     const uint32_t start = now_ms();
     for (;;) {
@@ -197,6 +198,12 @@ bool EspAtDriver::http_pop(int& conn_id, char* path, uint16_t path_cap, uint32_t
                 const HttpPending& slot = http_q_[http_tail_];
                 conn_id = slot.conn_id;
                 std::snprintf(path, path_cap, "%s", slot.path);
+                if (info) {
+                    std::snprintf(info->host, sizeof info->host, "%s", slot.host);
+                    std::snprintf(info->forwarded_host, sizeof info->forwarded_host, "%s",
+                                  slot.forwarded_host);
+                    std::snprintf(info->real_ip, sizeof info->real_ip, "%s", slot.real_ip);
+                }
                 http_tail_ = static_cast<uint8_t>((http_tail_ + 1u) % kHttpSlots);
                 return true;
             }
@@ -274,20 +281,27 @@ void EspAtDriver::drain(uint32_t now)
     }
 }
 
-void EspAtDriver::on_http_line(int conn_id, etl::string_view first_line, void* ctx)
+void EspAtDriver::on_http_head(int conn_id, const HttpHead& head, void* ctx)
 {
-    static_cast<EspAtDriver*>(ctx)->queue_http(conn_id, first_line);
+    static_cast<EspAtDriver*>(ctx)->queue_http(conn_id, head);
 }
 
-void EspAtDriver::queue_http(int conn_id, etl::string_view first_line)
+void EspAtDriver::queue_http(int conn_id, const HttpHead& head)
 {
     const uint8_t next = static_cast<uint8_t>((http_head_ + 1u) % kHttpSlots);
     if (next == http_tail_) return;   // queue full: the browser retries
     HttpPending& slot = http_q_[http_head_];
-    if (!EspAt::http_get_path(first_line.data(), static_cast<uint16_t>(first_line.size()),
+    if (!EspAt::http_get_path(head.first_line.data(), static_cast<uint16_t>(head.first_line.size()),
                               slot.path, sizeof slot.path)) {
         return;
     }
+    // Header values are optional; an absent one becomes an empty string.
+    std::snprintf(slot.host, sizeof slot.host, "%.*s", static_cast<int>(head.host.size()),
+                  head.host.data());
+    std::snprintf(slot.forwarded_host, sizeof slot.forwarded_host, "%.*s",
+                  static_cast<int>(head.forwarded_host.size()), head.forwarded_host.data());
+    std::snprintf(slot.real_ip, sizeof slot.real_ip, "%.*s", static_cast<int>(head.real_ip.size()),
+                  head.real_ip.data());
     slot.conn_id = conn_id;
     http_head_   = next;
 }

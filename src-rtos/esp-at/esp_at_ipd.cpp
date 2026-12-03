@@ -3,6 +3,23 @@
 
 #include <cstring>
 
+namespace {
+
+/// Case-insensitive check that @p line starts with @p name (lower-case, ASCII).
+bool has_header_name(etl::string_view line, const char* name) noexcept
+{
+    const size_t n = std::strlen(name);
+    if (line.size() < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = line[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != name[i]) return false;
+    }
+    return true;
+}
+
+} // namespace
+
 void EspAtIpdParser::reset() noexcept
 {
     state_         = State::Text;
@@ -17,8 +34,7 @@ void EspAtIpdParser::reset() noexcept
     cur_len_       = 0;
     line_len_      = 0;
     line_ready_    = false;
-    http_len_      = 0;
-    http_done_     = false;
+    http_reset();
     prompt_        = false;
     closed_        = false;
 }
@@ -79,6 +95,74 @@ etl::string_view EspAtIpdParser::take_line() noexcept
     return etl::string_view(line_, line_len_);
 }
 
+void EspAtIpdParser::http_reset() noexcept
+{
+    http_.first_len     = 0;
+    http_.first_done    = false;
+    http_.line_len      = 0;
+    http_.headers_done  = false;
+    http_.last_cr       = false;
+    http_.host_len      = 0;
+    http_.fwd_len       = 0;
+    http_.ip_len        = 0;
+}
+
+void EspAtIpdParser::http_put(char c) noexcept
+{
+    if (!http_.first_done) {
+        if (http_.first_len < kLineCap) http_.first[http_.first_len++] = c;
+    } else if (!http_.headers_done) {
+        if (http_.line_len < kLineCap) http_.line[http_.line_len++] = c;
+    }
+}
+
+void EspAtIpdParser::http_end_line() noexcept
+{
+    if (!http_.first_done) {
+        http_.first_done = true;
+        return;
+    }
+    if (http_.headers_done) return;
+    if (http_.line_len == 0) {
+        http_.headers_done = true;   // blank line ends the header block
+        return;
+    }
+
+    // Copies the value after "name:" (leading blanks skipped) into dst, truncated to kValueCap.
+    const etl::string_view line(http_.line, http_.line_len);
+    struct Field {
+        const char* name;
+        char*       dst;
+        size_t*     len;
+    };
+    const Field fields[] = {
+        {"host:",              http_.host, &http_.host_len},
+        {"x-forwarded-host:",  http_.fwd,  &http_.fwd_len},
+        {"x-real-ip:",         http_.ip,   &http_.ip_len},
+    };
+    for (const Field& f : fields) {
+        if (!has_header_name(line, f.name)) continue;
+        size_t i = std::strlen(f.name);
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        size_t n = 0;
+        for (; i < line.size() && n < kValueCap - 1u; ++i, ++n) f.dst[n] = line[i];
+        f.dst[n] = '\0';
+        *f.len   = n;
+    }
+    http_.line_len = 0;
+}
+
+void EspAtIpdParser::http_deliver() noexcept
+{
+    if (!http_sink_ || http_.first_len == 0) return;
+    HttpHead head;
+    head.first_line      = etl::string_view(http_.first, http_.first_len);
+    head.host            = etl::string_view(http_.host, http_.host_len);
+    head.forwarded_host  = etl::string_view(http_.fwd, http_.fwd_len);
+    head.real_ip         = etl::string_view(http_.ip, http_.ip_len);
+    http_sink_(ipd_conn_id_, head, http_ctx_);
+}
+
 void EspAtIpdParser::feed(uint8_t byte) noexcept
 {
     if (state_ == State::IpdData) {
@@ -90,21 +174,17 @@ void EspAtIpdParser::feed(uint8_t byte) noexcept
     }
 
     if (state_ == State::HttpData) {
-        if (!http_done_) {
-            const char c = static_cast<char>(byte);
-            if (c == '\r' || c == '\n') {
-                http_done_ = true;
-                if (http_sink_ && http_len_ > 0) {
-                    http_sink_(ipd_conn_id_, etl::string_view(http_line_, http_len_), http_ctx_);
-                }
-            } else if (http_len_ < kLineCap) {
-                http_line_[http_len_++] = c;
-            }
+        const char c = static_cast<char>(byte);
+        if (c == '\r' || c == '\n') {
+            const bool lf_of_crlf = (c == '\n' && http_.last_cr);
+            http_.last_cr = (c == '\r');
+            if (!lf_of_crlf) http_end_line();
+        } else {
+            http_.last_cr = false;
+            http_put(c);
         }
         if (--ipd_rem_ == 0) {
-            if (!http_done_ && http_sink_ && http_len_ > 0) {
-                http_sink_(ipd_conn_id_, etl::string_view(http_line_, http_len_), http_ctx_);
-            }
+            http_deliver();
             state_ = State::Text;
         }
         return;
@@ -130,9 +210,8 @@ void EspAtIpdParser::feed(uint8_t byte) noexcept
             } else if (stream_conn_id_ < 0 || ipd_conn_id_ == stream_conn_id_) {
                 state_ = State::IpdData;
             } else {
-                http_len_  = 0;
-                http_done_ = false;
-                state_     = State::HttpData;
+                http_reset();
+                state_ = State::HttpData;
             }
             return;
         }

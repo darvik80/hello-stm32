@@ -7,6 +7,19 @@
 #include "etl/string_view.h"
 
 /**
+ * @brief Request line and the header values the server logs, from one HTTP `+IPD` frame.
+ *
+ * Views point into parser storage and are valid only for the duration of the sink call.
+ * An absent header yields an empty view.
+ */
+struct HttpHead {
+    etl::string_view first_line;      ///< Request line, e.g. "GET /api/led HTTP/1.1".
+    etl::string_view host;            ///< Host header value.
+    etl::string_view forwarded_host;  ///< X-Forwarded-Host header value.
+    etl::string_view real_ip;         ///< X-Real-IP header value.
+};
+
+/**
  * @brief Binary-safe streaming demultiplexer for ESP-AT responses and `+IPD` frames.
  *
  * ESP-AT interleaves ASCII control lines (`OK`, `ERROR`, `SEND OK`, `CLOSED`, `>`)
@@ -15,8 +28,9 @@
  *
  * When set_stream_conn_id(id) is configured (CIPMUX=1 shared with HTTP):
  *   - `+IPD,<id>,<len>:` bytes go into the binary payload ring (for MQTT).
- *   - `+IPD,<other>,<len>:` first line (e.g. `GET /... HTTP/1.1`) is delivered
- *     to the HTTP sink callback and the rest of that frame is skipped.
+ *   - `+IPD,<other>,<len>:` frame is parsed as an HTTP request: once the whole
+ *     frame has arrived, the request line and the Host / X-Forwarded-Host /
+ *     X-Real-IP header values are delivered to the HTTP sink callback.
  *   - `<id>,CLOSED` sets closed_seen() only for the stream connection id.
  *
  * Hardware-free and zero-allocation; unit-tested on the host.
@@ -25,15 +39,16 @@ class EspAtIpdParser {
 public:
     static constexpr size_t kPayloadCap = 1024;
     static constexpr size_t kLineCap    = 128;
+    static constexpr size_t kValueCap   = 64;   ///< Stored length of each captured header value.
 
-    using HttpSink = void (*)(int conn_id, etl::string_view first_line, void* ctx);
+    using HttpSink = void (*)(int conn_id, const HttpHead& head, void* ctx);
 
     void reset() noexcept;
 
     /// Restrict binary payload ring and CLOSED detection to one mux connection id (-1 = any).
     void set_stream_conn_id(int8_t id) noexcept { stream_conn_id_ = id; }
 
-    /// Optional callback for the first line of non-stream `+IPD,<id>,<len>:` frames (HTTP).
+    /// Optional callback for each completed non-stream `+IPD,<id>,<len>:` frame (HTTP request head).
     void set_http_sink(HttpSink fn, void* ctx) noexcept
     {
         http_sink_ = fn;
@@ -77,6 +92,11 @@ private:
     void push_payload(uint8_t b) noexcept;
     void finish_line() noexcept;
 
+    void http_reset() noexcept;
+    void http_put(char c) noexcept;
+    void http_end_line() noexcept;
+    void http_deliver() noexcept;
+
     State    state_          = State::Text;
     int8_t   stream_conn_id_ = -1;
     int      ipd_conn_id_    = -1;
@@ -99,12 +119,25 @@ private:
     size_t   line_len_   = 0;
     bool     line_ready_ = false;
 
-    // First-line capture for non-stream HTTP +IPD frames.
-    char     http_line_[kLineCap]{};
-    size_t   http_len_   = 0;
-    bool     http_done_  = false;
-    HttpSink http_sink_  = nullptr;
-    void*    http_ctx_   = nullptr;
+    /// Capture state for one non-stream HTTP +IPD frame.
+    struct HttpCapture {
+        char   first[kLineCap]{};          ///< Request line.
+        size_t first_len    = 0;
+        bool   first_done   = false;       ///< Request line terminated.
+        char   line[kLineCap]{};           ///< Header line being assembled.
+        size_t line_len     = 0;
+        bool   headers_done = false;       ///< Empty line seen; later lines are ignored.
+        bool   last_cr      = false;       ///< Previous byte was CR (so LF is its pair).
+        char   host[kValueCap]{};
+        size_t host_len     = 0;
+        char   fwd[kValueCap]{};
+        size_t fwd_len      = 0;
+        char   ip[kValueCap]{};
+        size_t ip_len       = 0;
+    };
+    HttpCapture http_{};
+    HttpSink    http_sink_  = nullptr;
+    void*       http_ctx_   = nullptr;
 
     bool     prompt_     = false;
     bool     closed_     = false;

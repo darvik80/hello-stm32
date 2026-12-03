@@ -14,7 +14,7 @@ bool        s_color      = (LOG_USE_COLOR != 0);
 Log::Sink   s_sink       = nullptr;
 LogLevel    s_sink_level = LogLevel::Info;
 
-constexpr size_t kMsgBufCap = 160;
+constexpr size_t kMsgBufCap = 256;
 
 const char* level_color(LogLevel lvl) noexcept
 {
