@@ -14,26 +14,12 @@
 #include <initializer_list>
 
 #include "esp-at/esp_at.h"
-#include "web/assets/not_found_page.h"
 #include "web/web_router.h"
 
 using Action = WebRouter::Action;
 
 namespace {
 
-// Pages are stored gzip-compressed (RFC 1952). The host tests cannot inflate
-// them, so they check the header and the ISIZE trailer: the uncompressed size
-// must be that of an HTML page, not of a stray buffer.
-bool is_gzip_html(const char* body, uint32_t len)
-{
-    const auto* b = reinterpret_cast<const unsigned char*>(body);
-    if (len < 18u || b[0] != 0x1fu || b[1] != 0x8bu || b[2] != 0x08u) return false;
-    const uint32_t isize = static_cast<uint32_t>(b[len - 4]) |
-                           (static_cast<uint32_t>(b[len - 3]) << 8) |
-                           (static_cast<uint32_t>(b[len - 2]) << 16) |
-                           (static_cast<uint32_t>(b[len - 1]) << 24);
-    return isize >= 1024u && isize < 65536u;
-}
 constexpr const char kNet[] = "net";
 constexpr const char kIp[]  = "192.168.1.21";
 
