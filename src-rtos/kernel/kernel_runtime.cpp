@@ -65,8 +65,9 @@ constexpr char kAppDir[]        = "apps/";
 constexpr char kAppSuffix[]     = ".app";
 constexpr char kAutostartPath[] = "apps/autostart.txt";
 const char* const kDefaultApps[] = {"uart", "http", "store", "site", "iot"};
-/// Recovery set for safe mode: console, then the HTTP upload path (store pulls in http).
-const char* const kSafeApps[]    = {"uart", "http", "store"};
+/// Recovery set for safe mode: console, HTTP upload path (store pulls in http) and iot so the
+/// device stays reachable from the platform. Transports (coap/mqtt) are attached by iot itself.
+const char* const kSafeApps[]    = {"uart", "http", "store", "iot"};
 
 BoardCallbacks g_cb{};
 kernel::rtos::Mutex g_fs_mutex;
@@ -510,8 +511,8 @@ void load_autostart() noexcept
 
     if (boot_guard::safe_mode()) {
         // autostart.txt is kept as is: after !BOOT normal the full list comes back.
-        // Applets outside kSafeApps (iot, mqtt, coap...) stay down until !BOOT normal.
-        LOG_WARN("app", "safe mode: autostart.txt ignored, loading uart,http,store only");
+        // Applets outside kSafeApps (site, rpc...) stay down until !BOOT normal.
+        LOG_WARN("app", "safe mode: autostart.txt ignored, loading uart,http,store,iot");
         load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");
         return;
     }

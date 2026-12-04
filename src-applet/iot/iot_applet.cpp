@@ -478,52 +478,6 @@ void publish_telemetry() noexcept
 
 //--- Desired attributes handler ---
 
-void apply_desired_apps(etl::string_view apps_obj) noexcept
-{
-    if (!g_k || !g_k->applet) return;
-    size_t i = skip_ws(apps_obj, 0);
-    if (i >= apps_obj.size() || apps_obj[i] != '{') return;
-    ++i;
-    bool changed = false;
-
-    while (i < apps_obj.size()) {
-        i = skip_ws(apps_obj, i);
-        if (i >= apps_obj.size() || apps_obj[i] == '}') break;
-        if (apps_obj[i] == ',') { ++i; continue; }
-        if (apps_obj[i] != '"') break;
-        const size_t kstart = i + 1;
-        const size_t kend = skip_json_value(apps_obj, i);
-        if (kend > apps_obj.size() || kend < kstart + 1) break;
-        const etl::string_view name_sv(apps_obj.data() + kstart, (kend - 1) - kstart);
-        i = skip_ws(apps_obj, kend);
-        if (i >= apps_obj.size() || apps_obj[i] != ':') break;
-        const size_t vstart = skip_ws(apps_obj, i + 1);
-        const size_t vend = skip_json_value(apps_obj, vstart);
-        if (vend > apps_obj.size()) break;
-        const etl::string_view val_raw(apps_obj.data() + vstart, vend - vstart);
-        i = vend;
-
-        if (!valid_applet_name(name_sv) || val_raw.size() < 2 || val_raw.front() != '"') continue;
-        const etl::string_view want(val_raw.data() + 1, val_raw.size() - 2);
-        char name[16];
-        std::memcpy(name, name_sv.data(), name_sv.size());
-        name[name_sv.size()] = '\0';
-
-        // Do not unload ourselves via desired attributes mid-callback.
-        if (std::strcmp(name, "iot") == 0) continue;
-
-        const bool running = g_k->applet->state(name) == KERNEL_APP_RUNNING;
-        char err[48];
-        if (want == "running" && !running) {
-            if (g_k->applet->load(name, err, sizeof err)) changed = true;
-        } else if (want == "stopped" && running) {
-            if (g_k->applet->unload(name, err, sizeof err)) changed = true;
-        }
-    }
-
-    if (changed) report_apps();
-}
-
 constexpr char kIotCfgPath[] = "cfg/iot.json";
 
 void load_iot_cfg() noexcept
@@ -588,10 +542,8 @@ void handle_desired_object(etl::string_view obj) noexcept
         report_log_config();
     }
 
-    etl::string_view apps_raw;
-    if (json_find_raw(obj, "apps", apps_raw)) {
-        apply_desired_apps(apps_raw);
-    }
+    // desired "apps" is not applied: applet state is local (applet start/stop over RPC or
+    // console), so a stale platform value must not start an applet after a reboot.
 }
 
 void handle_attributes_payload(etl::string_view payload) noexcept
@@ -1448,12 +1400,26 @@ bool attach_transport(uint8_t kind) noexcept
     return true;
 }
 
+/// True when the kernel runs in safe mode (sticky: a reboot would not leave it).
+bool in_safe_mode() noexcept
+{
+    if (!g_k || !g_k->console || !g_k->console->boot_command) return false;
+    char out[64] = {};
+    if (!g_k->console->boot_command("", out, sizeof out)) return false;
+    return std::strncmp(out, "running=safe", 12) == 0;
+}
+
 void on_tx_load_failed() noexcept
 {
-    if (++g_iot.tx_load_fails >= 3u && g_k && g_k->sys && g_k->sys->reboot) {
-        log_msg(KERNEL_LOG_ERROR, "transport load failed 3x, rebooting");
-        g_k->sys->reboot(500u);
-        return;
+    if (++g_iot.tx_load_fails >= 3u) {
+        g_iot.tx_load_fails = 0;
+        // Safe mode is sticky: rebooting would only repeat the failure, so keep retrying.
+        if (!in_safe_mode() && g_k && g_k->sys && g_k->sys->reboot) {
+            log_msg(KERNEL_LOG_ERROR, "transport load failed 3x, rebooting");
+            g_k->sys->reboot(500u);
+            return;
+        }
+        log_msg(KERNEL_LOG_WARN, "transport load failed 3x, retrying");
     }
     schedule_reconnect();
 }
