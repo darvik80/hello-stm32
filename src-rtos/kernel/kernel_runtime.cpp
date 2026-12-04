@@ -63,11 +63,11 @@ size_t swd_rx_read(uint8_t* dst, size_t cap) noexcept
 constexpr char kAppDir[]        = "apps/";
 constexpr char kAppSuffix[]     = ".app";
 constexpr char kAutostartPath[] = "apps/autostart.txt";
-const char* const kDefaultApps[] = {"http", "store", "site"};
+const char* const kDefaultApps[] = {"http", "store", "site", "iot"};
 
 BoardCallbacks g_cb{};
 OS::TMutex     g_fs_mutex;
-OS::TMutex     g_app_mutex;
+uint8_t        g_suppress_autostart_save = 0;
 uint32_t       g_irq_saved = 0;
 
 CCMRAM_BSS EventLoop    g_loop;
@@ -352,35 +352,41 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     // 9. Crypto API
     bind_crypto_api(&g_net_api, &g_loop_api, &g_sys_api, g_crypto_api);
 
-    // 10. Applet API
+    // 10. Applet API (runs strictly on TProcApp; nested load/unload e.g. iot->coap is safe)
     g_applet_api.load = [](const char* n, char* e, uint32_t c) -> int {
-        OS::TMutexLocker lk(g_app_mutex);
+        ++g_suppress_autostart_save;
         const bool ok = g_loader.load(n, e, c);
-        if (ok) LOG_INFO("app", "%s loaded", n);
-        else    LOG_WARN("app", "%s load failed: %s", n, e ? e : "");
+        --g_suppress_autostart_save;
+        if (ok) {
+            LOG_INFO("app", "%s loaded", n);
+            if (g_suppress_autostart_save == 0) save_autostart();
+        } else {
+            LOG_WARN("app", "%s load failed: %s", n, e ? e : "");
+        }
         return ok ? 1 : 0;
     };
     g_applet_api.unload = [](const char* n, char* e, uint32_t c) -> int {
-        OS::TMutexLocker lk(g_app_mutex);
+        ++g_suppress_autostart_save;
         const bool ok = g_loader.unload(n, e, c);
-        if (ok) LOG_INFO("app", "%s unloaded", n);
-        else    LOG_WARN("app", "%s unload failed: %s", n, e ? e : "");
+        --g_suppress_autostart_save;
+        if (ok) {
+            LOG_INFO("app", "%s unloaded", n);
+            if (g_suppress_autostart_save == 0) save_autostart();
+        } else {
+            LOG_WARN("app", "%s unload failed: %s", n, e ? e : "");
+        }
         return ok ? 1 : 0;
     };
     g_applet_api.state = [](const char* n) -> KernelAppletState {
-        OS::TMutexLocker lk(g_app_mutex);
         return g_loader.state(n);
     };
     g_applet_api.get_function = [](const char* a, const char* f) -> void* {
-        // Called from applet init() while g_app_mutex may already be held on same thread.
         return g_loader.get_function(a, f);
     };
     g_applet_api.count = []() -> uint32_t {
-        OS::TMutexLocker lk(g_app_mutex);
         return g_loader.count();
     };
     g_applet_api.info = [](uint32_t i, KernelAppletStatus* o) -> int {
-        OS::TMutexLocker lk(g_app_mutex);
         return g_loader.info(i, o) ? 1 : 0;
     };
 
@@ -404,19 +410,6 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_loader.configure(mcfg);
 
     // 13. UartLoader on USART2 + SWD RTT bridge
-    static KernelAppletApi s_loader_applet_api{};
-    s_loader_applet_api = g_applet_api;
-    s_loader_applet_api.load = [](const char* name, char* err, uint32_t cap) -> int {
-        const int ok = g_loader.load(name, err, cap) ? 1 : 0;
-        if (ok) save_autostart();
-        return ok;
-    };
-    s_loader_applet_api.unload = [](const char* name, char* err, uint32_t cap) -> int {
-        const int ok = g_loader.unload(name, err, cap) ? 1 : 0;
-        if (ok) save_autostart();
-        return ok;
-    };
-
     UartLoader::Hooks uh{};
     uh.tx = [](const char* d, size_t n, void*) {
         uart_write(d, n);
@@ -425,7 +418,7 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     uh.set_quiet = [](bool q, void*) { Log::set_console_enabled(!q); };
     uh.reboot    = [](void*) { if (g_cb.reboot) g_cb.reboot(100); };
     uh.fs        = &g_fs_api;
-    uh.applet    = &s_loader_applet_api;
+    uh.applet    = &g_applet_api;
     g_uart_loader.set_hooks(uh);
 
     uart_set_rx_wake(wake_app_isr, nullptr);
@@ -470,6 +463,7 @@ void load_autostart() noexcept
         }
     }
 
+    ++g_suppress_autostart_save;
     if (!have) {
         for (const char* name : kDefaultApps) {
             char err[48] = "";
@@ -477,6 +471,7 @@ void load_autostart() noexcept
                 LOG_WARN("app", "autostart %s: %s (upload via tools/uart_upload.py)", name, err);
             }
         }
+        --g_suppress_autostart_save;
         return;
     }
 
@@ -494,6 +489,7 @@ void load_autostart() noexcept
         }
         *p = saved;
     }
+    --g_suppress_autostart_save;
 }
 
 bool save_autostart() noexcept
@@ -501,7 +497,6 @@ bool save_autostart() noexcept
     char list[128];
     size_t len = 0;
     {
-        OS::TMutexLocker lk(g_app_mutex);
         const uint32_t n = g_loader.count();
         for (uint32_t i = 0; i < n; ++i) {
             KernelAppletStatus st{};
@@ -529,7 +524,6 @@ size_t format_apps_json(char* out, size_t cap) noexcept
     size_t len = 0;
     out[len++] = '{';
 
-    OS::TMutexLocker lk(g_app_mutex);
     const uint32_t n = g_loader.count();
     for (uint32_t i = 0; i < n; ++i) {
         KernelAppletStatus st{};

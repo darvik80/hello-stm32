@@ -345,9 +345,11 @@ KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
         return nullptr;
     }
 
-    if (cfg->sni && cfg->sni[0] != '\0') {
-        mbedtls_ssl_set_hostname(&s->ssl, cfg->sni);
+#if defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
+    if (cfg->server_name && cfg->server_name[0] != '\0') {
+        mbedtls_ssl_set_hostname(&s->ssl, cfg->server_name);
     }
+#endif
 
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, nullptr);
     if (s->is_dtls) {

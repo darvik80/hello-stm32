@@ -54,7 +54,7 @@ COMMON_FLAGS = [
     "-mword-relocations",
     "-Os", "-g0",
     "-ffunction-sections", "-fdata-sections", "-fno-common",
-    "-fno-asynchronous-unwind-tables", "-ffreestanding",
+    "-fno-asynchronous-unwind-tables",
     "-Wall", "-Wextra", "-Wshadow",
     "-I", str(ROOT / "src-rtos"), "-I", str(ROOT / "src-applet"),
     "-I", str(ROOT / "third_party/etl/include"),
@@ -91,6 +91,8 @@ def run(cmd: list[str]) -> None:
 # The http applet answers with the router and the 404 page that the firmware used to carry.
 EXTRA_SOURCES = {
     "http": ["src-rtos/web/web_router.cpp", "src-rtos/web/assets/not_found_page.cpp"],
+    "coap": ["src-rtos/coap/coap_codec.cpp"],
+    "mqtt": ["src-rtos/mqtt/mqtt_codec.cpp", "src-rtos/mqtt/mqtt_frame.cpp"],
 }
 
 

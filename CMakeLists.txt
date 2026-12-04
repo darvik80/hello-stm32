@@ -102,20 +102,17 @@ target_include_directories(hello_stm32f4 PRIVATE
 configure_fw_target(hello_stm32f4)
 
 #------------------------------------------------------------------------------
-# Target 2: scmRTOS firmware (five cooperating processes)
+# Target 2: scmRTOS microkernel (four cooperating processes, ABI 4)
 #
 #   pr0 tick-500ms - OS::sleep(500), signals the heartbeat process
 #   pr1 heartbeat  - BlinkService on PD12, driven by the tick event
-#   pr2 esp-driver - EspAtDriver, the only owner of USART3 (esp-at/esp_at_driver.*)
-#   pr3 http       - opens EspAtHttpTransport, then runs the http applet (src-applet/http)
-#   pr4 iot        - IoT client (MQTT or CoAP/DTLS) over the same driver
-#   Layers: driver/uart.* + driver/pin.h (registers), esp-at/esp_uart.* (USART3),
-#   esp-at/esp_at.* (hardware-free AT codec), web/web_router.* (hardware-free routing),
-#   service/ (LEDs), board/ (BSP: startup, clocks, console retarget), log.* (console)
+#   pr2 esp-driver - EspAtNetDriver, sole owner of USART3 (TCP/UDP socket driver)
+#   pr3 app-loop   - cooperative EventLoop hosting all dynamically loaded applets
+#                    (http, site, store, coap, mqtt, iot) + UartLoader (USART2/SWD)
 #
-# Kernel + Cortex-M4F GCC port are vendored under third_party/scmrtos.
-# This target's BSP and driver code live under src-rtos/, not in src-bare/:
-# the RTOS owns SysTick and has no delay_ms()/led_toggle().
+# Zero application protocols (HTTP, CoAP, MQTT, IoT, cJSON) and zero baked-in
+# applets live in hello_rtos. Kernel provides drivers, LittleFS, mbedTLS crypto,
+# NetMux, ModuleLoader, and EventLoop via KernelApi (ABI 4).
 #------------------------------------------------------------------------------
 set(SCMRTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/scmrtos)
 
@@ -135,21 +132,7 @@ add_executable(hello_rtos
   src-rtos/esp-at/esp_at.cpp
   src-rtos/esp-at/esp_at_net_driver.cpp
   src-rtos/esp-at/esp_uart.cpp
-  src-rtos/mqtt/mqtt_codec.cpp
-  src-rtos/mqtt/mqtt_frame.cpp
-  src-rtos/mqtt/mqtt_client.cpp
-  src-rtos/coap/coap_codec.cpp
-  src-rtos/coap/coap_client.cpp
-  src-rtos/tls/dtls_psk_stream.cpp
   src-rtos/tls/mbedtls_port.cpp
-  src-rtos/iot/iot_json.cpp
-  src-rtos/iot/iot_rpc.cpp
-  src-rtos/iot/iot_client.cpp
-  src-rtos/iot/iot_coap_client.cpp
-  src-rtos/iot/iot_device_info.cpp
-  src-rtos/iot/iot_log_sink.cpp
-  src-rtos/iot/iot_metrics.cpp
-  src-rtos/iot/iot_ntp.cpp
   src-rtos/log.cpp
   src-rtos/kernel/event_loop.cpp
   src-rtos/kernel/module_loader.cpp
@@ -248,12 +231,6 @@ target_include_directories(hello_rtos PRIVATE ${LFS_DIR})
 target_compile_definitions(hello_rtos PRIVATE
   LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
 set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
-
-# cJSON 1.7.18 (third_party/cjson, MIT)
-set(CJSON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cjson)
-target_sources(hello_rtos PRIVATE ${CJSON_DIR}/cJSON.c)
-target_include_directories(hello_rtos PRIVATE ${CJSON_DIR})
-set_source_files_properties(${CJSON_DIR}/cJSON.c PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 
 # Project-level RTOS config headers (src-rtos) plus the kernel/port headers.
 target_include_directories(hello_rtos PRIVATE

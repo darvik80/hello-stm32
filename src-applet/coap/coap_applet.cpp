@@ -120,7 +120,7 @@ uint32_t decode_token(const uint8_t* tok, uint8_t len) noexcept
          |  static_cast<uint32_t>(tok[3]);
 }
 
-CoapCode map_method(CoapApiMethod m) noexcept
+uint8_t map_method(CoapApiMethod m) noexcept
 {
     switch (m) {
     case COAP_M_GET:    return CoapCode::Get;
@@ -172,8 +172,8 @@ void on_retry_timeout(void*) noexcept
     if (!g_s.inflight || !g_s.connected) return;
 
     if (g_s.retries >= kMaxRetransmit) {
-        if (g_k && g_k->log && g_k->log->log) {
-            g_k->log->log(KERNEL_LOG_WARN, "coap", "CON request timeout");
+        if (g_k && g_k->log && g_k->log->write) {
+            g_k->log->write(KERNEL_LOG_WARN, "coap", "CON request timeout");
         }
         finish_active(0, nullptr, 0);
         return;
@@ -189,15 +189,18 @@ void on_retry_timeout(void*) noexcept
 
 bool send_active_packet(uint32_t block2_req_num, bool with_block2) noexcept
 {
+    uint8_t tok_bytes[4];
+    encode_token(g_s.active_tok, tok_bytes);
+
     CoapRequest req{};
     req.type        = g_s.active.confirmable ? CoapType::Confirmable : CoapType::NonConfirmable;
     req.code        = map_method(g_s.active.method);
     req.message_id  = g_s.next_mid++;
     if (g_s.next_mid == 0) g_s.next_mid = 1;
+    req.token       = tok_bytes;
     req.token_len   = 4;
-    encode_token(g_s.active_tok, req.token);
-    req.uri_path    = etl::string_view(g_s.active.path);
-    req.uri_query   = etl::string_view(g_s.active.query);
+    req.path        = etl::string_view(g_s.active.path);
+    req.query       = etl::string_view(g_s.active.query);
     req.content_format = (g_s.active.content_format == COAP_FMT_NONE)
                              ? -1 : static_cast<int32_t>(g_s.active.content_format);
     if (g_s.active.is_observe) {
@@ -211,9 +214,7 @@ bool send_active_packet(uint32_t block2_req_num, bool with_block2) noexcept
         const uint32_t take = rem > kBlockSize ? kBlockSize : rem;
         const bool more = (off + take) < g_s.active.payload_len;
         req.has_block1  = true;
-        req.block1_num  = g_s.block1_num;
-        req.block1_more = more;
-        req.block1_szx  = kBlockSzx;
+        req.block1      = CoapBlockOption{g_s.block1_num, more, kBlockSzx};
         req.payload     = etl::string_view(reinterpret_cast<const char*>(g_s.active.payload + off), take);
     } else if (g_s.active.payload_len > 0) {
         req.payload = etl::string_view(reinterpret_cast<const char*>(g_s.active.payload), g_s.active.payload_len);
@@ -221,9 +222,7 @@ bool send_active_packet(uint32_t block2_req_num, bool with_block2) noexcept
 
     if (with_block2) {
         req.has_block2  = true;
-        req.block2_num  = block2_req_num;
-        req.block2_more = false;
-        req.block2_szx  = kBlockSzx;
+        req.block2      = CoapBlockOption{block2_req_num, false, kBlockSzx};
     }
 
     const size_t n = CoapCodec::encode(req, g_s.tx_wire, sizeof g_s.tx_wire);
@@ -332,8 +331,8 @@ void handle_datagram(const uint8_t* data, uint32_t len) noexcept
                 std::memcpy(g_s.rx_reasm + g_s.rx_reasm_len, pay_ptr, take);
                 g_s.rx_reasm_len = static_cast<uint16_t>(g_s.rx_reasm_len + take);
             }
-            if (msg.block2_more && g_s.rx_reasm_len < kMaxPayload) {
-                if (!send_active_packet(msg.block2_num + 1u, true)) {
+            if (msg.block2.more && g_s.rx_reasm_len < kMaxPayload) {
+                if (!send_active_packet(msg.block2.num + 1u, true)) {
                     finish_active(0, nullptr, 0);
                 }
                 return;
@@ -351,8 +350,8 @@ void handle_datagram(const uint8_t* data, uint32_t len) noexcept
 
         finish_active(raw_code, pay_ptr, pay_len);
 
-        if (was_obs && msg.observe >= 0 && pay_len > 0 && obs_cb) {
-            obs_cb(obs_path, raw_code, static_cast<uint32_t>(msg.observe), pay_ptr, pay_len, obs_ctx);
+        if (was_obs && msg.has_observe && pay_len > 0 && obs_cb) {
+            obs_cb(obs_path, raw_code, msg.observe, pay_ptr, pay_len, obs_ctx);
         }
         return;
     }
@@ -362,7 +361,7 @@ void handle_datagram(const uint8_t* data, uint32_t len) noexcept
         for (const auto& o : g_s.observers) {
             if (o.in_use && o.token == tok) {
                 if (o.cb) {
-                    const uint32_t seq = msg.observe >= 0 ? static_cast<uint32_t>(msg.observe) : 0u;
+                    const uint32_t seq = msg.has_observe ? msg.observe : 0u;
                     o.cb(o.path, raw_code, seq, pay_ptr, pay_len, o.ctx);
                 }
                 return;
@@ -414,8 +413,8 @@ void on_dtls_connected(KernelTlsSession*, void*) noexcept
 {
     g_s.connecting = false;
     g_s.connected  = true;
-    if (g_k && g_k->log && g_k->log->log) {
-        g_k->log->log(KERNEL_LOG_INFO, "coap", "DTLS handshake ok");
+    if (g_k && g_k->log && g_k->log->write) {
+        g_k->log->write(KERNEL_LOG_INFO, "coap", "DTLS handshake ok");
     }
     if (g_s.on_connected) g_s.on_connected(g_s.user_ctx);
     pump_queue();
@@ -462,7 +461,7 @@ int api_connect(const CoapConnectConfig* cfg) noexcept
         tcfg.psk_identity = cfg->psk_identity;
         tcfg.psk_key      = cfg->psk_key;
         tcfg.psk_key_len  = cfg->psk_key_len;
-        tcfg.sni          = cfg->host;
+        tcfg.server_name  = nullptr;
 
         KernelTlsCallbacks tcb{};
         tcb.on_connected = on_dtls_connected;
@@ -575,35 +574,29 @@ void coap_deinit() noexcept
     g_k = nullptr;
 }
 
-const void* coap_get_function(const char* name) noexcept
+void* coap_get_function(const char* name) noexcept
 {
     if (name && std::strcmp(name, COAP_API_V1_NAME) == 0) {
-        return &g_coap_v1;
+        return const_cast<CoapApiV1*>(&g_coap_v1);
     }
     return nullptr;
 }
 
 } // namespace
 
-#ifdef APPLET_HOST_BUILD
-extern "C" const AppletModule* coap_applet_module(void)
-{
-    static const AppletModule mod = {
-        KERNEL_ABI, "coap", 1u, nullptr, 0u,
-        coap_init, coap_deinit, coap_get_function,
-    };
-    return &mod;
-}
-#else
-extern "C" __attribute__((section(".applet_entry"), used))
-const AppletModule applet_module = {
+#ifndef APPLET_MODULE_SYMBOL
+#define APPLET_MODULE_SYMBOL applet_info
+#endif
+
+extern const AppletModule APPLET_MODULE_SYMBOL;
+__attribute__((used, section(".applet_info")))
+const AppletModule APPLET_MODULE_SYMBOL = {
     KERNEL_ABI,
     "coap",
-    1u,
+    KERNEL_VERSION(1, 0, 0),
     nullptr,
     0u,
     coap_init,
     coap_deinit,
     coap_get_function,
 };
-#endif
