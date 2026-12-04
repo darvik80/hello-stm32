@@ -358,7 +358,7 @@ void publish_attributes(const char* json, size_t len) noexcept
 
 void report_apps() noexcept
 {
-    char buf[200];
+    char buf[256];
     StrBuf sb{buf, sizeof buf};
     sb.puts("{\"apps\":");
     format_apps_object(sb);
@@ -380,7 +380,7 @@ void report_log_config() noexcept
 
 void publish_device_info() noexcept
 {
-    char buf[448];
+    char buf[512];
     StrBuf sb{buf, sizeof buf};
     sb.puts("{\"appName\":\"hello-stm32f4\",\"chip\":\"STM32F407\","
             "\"model\":\"STM32F407VET6\",\"vendor\":\"cogitor\","
@@ -824,8 +824,9 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
-        char data[420];
-        StrBuf sb{data, sizeof data};
+        // Reuse the static g_info_out[1152] buffer: 8 applets already exceed 420 bytes
+        // (~445 B, up to ~720 B at 12 slots), and a truncated list is invalid JSON.
+        StrBuf sb{g_info_out, sizeof g_info_out};
         if (action == "list") {
             sb.puts("{\"applets\":[");
             const uint32_t n = (g_k && g_k->applet && g_k->applet->count) ? g_k->applet->count() : 0u;

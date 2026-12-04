@@ -20,7 +20,7 @@ namespace {
 
 constexpr uint8_t  kQueueCap       = 6;
 constexpr uint8_t  kMaxObservers   = 4;
-constexpr uint16_t kMaxPayload     = 512;
+constexpr uint16_t kMaxPayload     = 1024;  // Fits rpc-list (~570 B), applet list (12 slots) and applet info.
 constexpr uint16_t kMaxPath        = 48;
 constexpr uint16_t kMaxQuery       = 96;
 constexpr uint16_t kWireCap        = 768;

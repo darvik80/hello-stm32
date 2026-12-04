@@ -598,4 +598,46 @@ TEST_CASE("stop of the attached transport sent over itself is deferred, then swi
     CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
 }
 
+TEST_CASE("applet list with 8+ applets and rpc-list are not truncated") {
+    IotTestHost h;
+    for (const char* name : {"coap", "http", "iot", "mqtt", "rpc", "site", "store", "uart"}) {
+        CHECK(h.loader.register_stopped(name));
+    }
+    char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    const uint8_t connack[] = {0x20, 0x03, 0x00, 0x00, 0x00};
+    h.mux.on_driver_recv(h.drv.last_open_id, connack, sizeof connack);
+
+    auto send_rpc = [&](const char* body) -> std::string {
+        const size_t before = h.drv.sent.size();
+        uint8_t pub[160];
+        MqttPublishHead ph{};
+        ph.topic = "v1/me/r/req";
+        ph.qos   = Mqtt5Qos::AtMostOnce;
+        const size_t blen = std::strlen(body);
+        const size_t hlen = MqttCodec::publish_head(pub, sizeof pub, ph, blen);
+        std::memcpy(pub + hlen, body, blen);
+        h.mux.on_driver_recv(h.drv.last_open_id, pub, static_cast<uint32_t>(hlen + blen));
+        std::string reply;
+        for (size_t i = before; i < h.drv.sent.size(); ++i) {
+            reply.append(reinterpret_cast<const char*>(h.drv.sent[i].data.data()),
+                         h.drv.sent[i].data.size());
+        }
+        return reply;
+    };
+
+    const std::string list_reply = send_rpc("{\"id\":\"91\",\"method\":\"applet\",\"params\":{\"action\":\"list\"}}");
+    CHECK(list_reply.find("\"uart\"") != std::string::npos);
+    CHECK(list_reply.find("]}}\"") == std::string::npos);
+    CHECK(list_reply.size() > 450);
+    // Ends with ]}} (closing applets array, data object, and RPC envelope).
+    CHECK(list_reply.rfind("]}}") == list_reply.size() - 3);
+
+    const std::string cat_reply = send_rpc("{\"id\":\"92\",\"method\":\"rpc-list\",\"params\":{}}");
+    CHECK(cat_reply.find("\"cmd\"") != std::string::npos);
+    CHECK(cat_reply.rfind("]}}") == cat_reply.size() - 3);
+}
+
 } // TEST_SUITE
