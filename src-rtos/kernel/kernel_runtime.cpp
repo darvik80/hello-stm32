@@ -385,7 +385,9 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         --g_suppress_autostart_save;
         if (ok) {
             LOG_INFO("app", "%s loaded", n);
-            if (g_suppress_autostart_save == 0) save_autostart();
+            if (g_suppress_autostart_save == 0 && !save_autostart()) {
+                LOG_WARN("app", "%s loaded but autostart.txt not saved", n);
+            }
         } else {
             LOG_WARN("app", "%s load failed: %s", n, e ? e : "");
         }
@@ -397,7 +399,9 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         --g_suppress_autostart_save;
         if (ok) {
             LOG_INFO("app", "%s unloaded", n);
-            if (g_suppress_autostart_save == 0) save_autostart();
+            if (g_suppress_autostart_save == 0 && !save_autostart()) {
+                LOG_WARN("app", "%s unloaded but autostart.txt not saved", n);
+            }
         } else {
             LOG_WARN("app", "%s unload failed: %s", n, e ? e : "");
         }
@@ -506,6 +510,8 @@ void load_autostart() noexcept
 
     if (boot_guard::safe_mode()) {
         // autostart.txt is kept as is: after !BOOT normal the full list comes back.
+        // Applets outside kSafeApps (iot, mqtt, coap...) stay down until !BOOT normal.
+        LOG_WARN("app", "safe mode: autostart.txt ignored, loading uart,http,store only");
         load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");
         return;
     }
@@ -528,6 +534,7 @@ void load_autostart() noexcept
 
     ++g_suppress_autostart_save;
     if (!have) {
+        LOG_WARN("app", "apps/autostart.txt missing: loading default applets");
         for (const char* name : kDefaultApps) {
             load_boot_applet(name, "autostart");
         }
