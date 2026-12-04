@@ -9,12 +9,11 @@
 
 #include <cstdint>
 
-#include <scmRTOS.h>
-
 #include "kernel/event_loop.h"
 #include "kernel/kernel_api.h"
 #include "kernel/module_loader.h"
 #include "kernel/net_mux.h"
+#include "kernel/rtos.h"
 #include "kernel/uart_loader.h"
 
 class Led;
@@ -35,7 +34,7 @@ struct BoardCallbacks {
     KernelIotTransport (*iot_transport)()       = nullptr;
     int         (*iot_dtls)()                   = nullptr;
     Led*        web_led                         = nullptr;
-    OS::TEventFlag* app_wake                    = nullptr;
+    kernel::rtos::Event* app_wake               = nullptr;
 };
 
 /** @brief Initialize all microkernel subsystems and bind KernelApi. Call once before starting TProcApp. */

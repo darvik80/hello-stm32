@@ -319,7 +319,7 @@ def main() -> int:
         elif args.cmd == "put":
             upload_file(link, args.volume, args.remote, args.local.read_bytes())
         elif args.cmd == "put-apps":
-            files = sorted(args.dir.glob("*.app"))
+            files = sorted(args.dir.glob("*.app")) + sorted(args.dir.glob("*.json"))
             if not files:
                 print(f"no .app files in {args.dir}", file=sys.stderr)
                 return 1

@@ -1,0 +1,9 @@
+{
+  "name": "store",
+  "title": "HTTP File Store",
+  "version": "1.0.0",
+  "description": "Authenticated streaming PUT to /flash and /fs plus volume format",
+  "exports": [],
+  "deps": ["http"],
+  "properties": []
+}

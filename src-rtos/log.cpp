@@ -4,11 +4,11 @@
 #include <cstdio>
 #include <cstring>
 
-#include <scmRTOS.h>
+#include "kernel/rtos.h"
 
 namespace {
 
-OS::TMutex  s_mutex;
+kernel::rtos::Mutex s_mutex;
 LogLevel    s_min_level  = static_cast<LogLevel>(LOG_MIN_LEVEL);
 bool        s_color      = (LOG_USE_COLOR != 0);
 bool        s_console_on = true;
@@ -47,13 +47,13 @@ void emit(LogLevel level, const char* module, const char* fmt, va_list args)
     std::vsnprintf(msg, sizeof msg, fmt, args);
     strip_crlf(msg);
 
-    const uint32_t ts_ms = static_cast<uint32_t>(OS::get_tick_count());
+    const uint32_t ts_ms = kernel::rtos::ticks_ms();
     const char*    mod   = (module && module[0]) ? module : "app";
 
     if (to_console) {
         const uint32_t sec = ts_ms / 1000u;
         const uint32_t ms  = ts_ms % 1000u;
-        OS::TMutexLocker lock(s_mutex);
+        kernel::rtos::MutexGuard lock(s_mutex);
         if (s_color) {
             std::fprintf(stdout, "\x1b[90m[%5lu.%03lu]\x1b[0m %s%-5s\x1b[0m \x1b[35m[%-5s]\x1b[0m %s\r\n",
                          static_cast<unsigned long>(sec),

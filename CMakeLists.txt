@@ -141,12 +141,9 @@ add_executable(hello_rtos
   src-rtos/kernel/net_ipd.cpp
   src-rtos/kernel/kernel_crypto.cpp
   src-rtos/kernel/kernel_runtime.cpp
+  src-rtos/kernel/rtos.cpp
+  src-rtos/kernel/rtos_port_cm4f.S
   src-rtos/service/led_service.cpp
-  ${SCMRTOS_DIR}/core/os_kernel.cpp
-  ${SCMRTOS_DIR}/core/os_services.cpp
-  ${SCMRTOS_DIR}/core/usrlib.cpp
-  ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target.cpp
-  ${SCMRTOS_DIR}/port/cortex/mx-gcc/os_target_asm.S
 )
 configure_fw_target(hello_rtos)
 
@@ -235,8 +232,6 @@ set_source_files_properties(${LFS_DIR}/lfs.c PROPERTIES COMPILE_OPTIONS -Wno-sha
 target_include_directories(hello_rtos PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party/etl/include   # ETL replaces std; src-rtos/etl_profile.h is picked up first
-  ${SCMRTOS_DIR}/core
-  ${SCMRTOS_DIR}/port/cortex/mx-gcc
 )
 
 # The global OS objects (processes, event flags, mutex, kernel) have C++ static

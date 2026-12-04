@@ -1,0 +1,9 @@
+{
+  "name": "mqtt",
+  "title": "MQTT 5.0 Client",
+  "version": "1.0.0",
+  "description": "MQTT 5.0 client over TCP or TLS 1.2 PSK",
+  "exports": ["mqtt.v1"],
+  "deps": [],
+  "properties": []
+}

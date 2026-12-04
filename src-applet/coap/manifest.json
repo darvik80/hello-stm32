@@ -1,0 +1,9 @@
+{
+  "name": "coap",
+  "title": "CoAP / CoAPS Client",
+  "version": "1.0.0",
+  "description": "RFC 7252 CoAP + Observe + Block1/Block2 over UDP or DTLS 1.2 PSK",
+  "exports": ["coap.v1"],
+  "deps": [],
+  "properties": []
+}

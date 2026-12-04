@@ -20,13 +20,13 @@
 #include "board/board.h"
 #include "board/device_secrets.h"
 #include "board/flash_config.h"
-#include <scmRTOS.h>
 
 #include "driver/pin.h"
 #include "esp-at/esp_at_net_driver.h"
 #include "esp-at/esp_uart.h"
 #include "iot/iot_config.h"
 #include "kernel/kernel_runtime.h"
+#include "kernel/rtos.h"
 #include "log.h"
 #include "service/led_service.h"
 #include "storage/card_fs.h"
@@ -48,19 +48,16 @@ LedService g_led_heartbeat("heartbeat-led", Pin(Pin::Port::D, 12), false);
 LedService g_led_web("web-led", Pin(Pin::Port::A, 1), true);
 
 //------------------------------------------------------------------------------
-// Process types. Template stack size is in BYTES. Lower pr = higher priority.
+// Thread stacks (8-byte aligned).
 //------------------------------------------------------------------------------
-typedef OS::process<OS::pr0, 2048> TProcEsp;
-typedef OS::process<OS::pr1, 5120> TProcApp;
-
-TProcEsp ProcEsp("esp-driver");
-TProcApp ProcApp("app-loop");
+alignas(8) uint32_t g_esp_stack[2048 / sizeof(uint32_t)];
+alignas(8) uint32_t g_app_stack[5120 / sizeof(uint32_t)];
 
 //------------------------------------------------------------------------------
 // Synchronization & shared drivers.
 //------------------------------------------------------------------------------
-OS::TEventFlag esp_rx_event;   ///< USART3 burst end (ISR) and client requests
-OS::TEventFlag app_event;      ///< Network events, UART/SWD loader RX, EventLoop wake-up
+kernel::rtos::Event esp_rx_event;   ///< USART3 burst end (ISR) and client requests
+kernel::rtos::Event app_event;      ///< Network events, UART/SWD loader RX, EventLoop wake-up
 
 constexpr EspUart::RxStrategy kEspRxStrategy = EspUart::RxStrategy::Dma;
 EspUart                   g_esp_uart(kEspRxStrategy);
@@ -68,9 +65,6 @@ CCMRAM_BSS EspAtNetDriver g_esp_net(g_esp_uart, esp_rx_event, app_event);
 
 namespace {
 
-volatile uint32_t g_cpu_total_ticks = 0;
-volatile uint32_t g_cpu_idle_ticks  = 0;
-volatile uint16_t g_cpu_permille    = 0;
 uint32_t          g_min_free_ram    = 0xFFFFFFFFu;
 uint32_t          g_last_ram_scan   = 0;
 uintptr_t         g_ram_paint_top   = 0;
@@ -98,7 +92,7 @@ const DeviceSecrets::Values kSecrets = DeviceSecrets::get();
 
 uint32_t rtos_now_ms() noexcept
 {
-    return static_cast<uint32_t>(OS::get_tick_count());
+    return kernel::rtos::ticks_ms();
 }
 
 uint32_t measure_flash_used_bytes() noexcept
@@ -118,7 +112,7 @@ uintptr_t isr_stack_low_addr() noexcept
 {
     const uintptr_t top = g_ram_paint_top;
     uintptr_t p = reserved_bottom();
-    while (p < top && *reinterpret_cast<volatile uint32_t*>(p) == scmRTOS_STACK_PATTERN) {
+    while (p < top && *reinterpret_cast<volatile uint32_t*>(p) == kernel::rtos::kStackPattern) {
         p += 4u;
     }
     return p;
@@ -126,9 +120,7 @@ uintptr_t isr_stack_low_addr() noexcept
 
 uint32_t process_stack_unused_bytes() noexcept
 {
-    return static_cast<uint32_t>(
-        (ProcEsp.stack_slack() +
-         ProcApp.stack_slack()) * sizeof(stack_item_t));
+    return kernel::rtos::total_stack_unused_bytes();
 }
 
 uint32_t measure_free_ram_bytes() noexcept
@@ -294,7 +286,7 @@ int main()
     probe_flash_fs();
 
     kernel::BoardCallbacks kcb{};
-    kcb.reboot = [](uint32_t delay_ms) { OS::sleep(delay_ms); NVIC_SystemReset(); };
+    kcb.reboot = [](uint32_t delay_ms) { kernel::rtos::sleep_ms(delay_ms); NVIC_SystemReset(); };
     kcb.metrics = [](KernelMetrics* out) {
         const uint32_t now = rtos_now_ms();
         if (now - g_last_ram_scan >= 1000u) {
@@ -303,7 +295,7 @@ int main()
             if (mf < g_min_free_ram) g_min_free_ram = mf;
         }
         out->uptime_s           = now / 1000u;
-        out->cpu_permille       = g_cpu_permille;
+        out->cpu_permille       = kernel::rtos::cpu_permille();
         out->free_ram_bytes     = measure_free_ram_bytes();
         out->min_free_ram_bytes = g_min_free_ram;
         out->total_ram_bytes    = kTotalSramBytes;
@@ -351,7 +343,7 @@ int main()
         volatile uint32_t* p = reinterpret_cast<volatile uint32_t*>(reserved_bottom());
         __disable_irq();
         for (; reinterpret_cast<uintptr_t>(p) < top; ++p) {
-            *p = scmRTOS_STACK_PATTERN;
+            *p = kernel::rtos::kStackPattern;
         }
         __enable_irq();
         g_ram_paint_top = top;
@@ -359,20 +351,9 @@ int main()
     g_min_free_ram = measure_min_free_ram_bytes();
     iwdg_init_8s();
 
-    OS::run();   // never returns
-}
-
-namespace OS {
-
-    template <>
-    OS_PROCESS void TProcEsp::exec()
-    {
-        g_esp_net.run();   // owns USART3, auto-joins WiFi, never returns
-    }
-
-    template <>
-    OS_PROCESS void TProcApp::exec()
-    {
+    kernel::rtos::create_thread(0, [](void*) { g_esp_net.run(); }, nullptr,
+                                g_esp_stack, sizeof(g_esp_stack));
+    kernel::rtos::create_thread(1, [](void*) {
         g_led_web.set(false);
         kernel::event_loop().timer_add(
             500u, true,
@@ -380,54 +361,24 @@ namespace OS {
             nullptr);
         kernel::load_autostart();
 
-        for (;;)
-        {
+        for (;;) {
             iwdg_kick();
             kernel::poll_uart_loader();
             g_esp_net.drain_events(kernel::net_mux());
             const uint32_t wait_ms = kernel::event_loop().step();
             if (wait_ms > 0) {
                 const uint32_t cap = wait_ms > 50u ? 50u : wait_ms;
-                app_event.wait(static_cast<timeout_t>(cap));
+                app_event.wait(cap);
             }
         }
-    }
+    }, nullptr, g_app_stack, sizeof(g_app_stack));
 
-} // namespace OS
-
-//------------------------------------------------------------------------------
-#if scmRTOS_SYSTIMER_HOOK_ENABLE
-struct CpuProbe : OS::TKernelAgent {
-    static uint_fast8_t cur_prio() noexcept { return cur_proc_priority(); }
-};
-
-void OS::system_timer_user_hook()
-{
-    ++g_cpu_total_ticks;
-    if (CpuProbe::cur_prio() == OS::prIDLE) {
-        ++g_cpu_idle_ticks;
-    }
-    if (g_cpu_total_ticks >= 1000u) {
-        const uint32_t busy = g_cpu_total_ticks - g_cpu_idle_ticks;
-        g_cpu_permille    = static_cast<uint16_t>((busy * 1000u + g_cpu_total_ticks / 2u) / g_cpu_total_ticks);
-        g_cpu_total_ticks = 0;
-        g_cpu_idle_ticks  = 0;
-    }
+    kernel::rtos::start();   // never returns
 }
-#endif
-
-//------------------------------------------------------------------------------
-#if scmRTOS_IDLE_HOOK_ENABLE
-void OS::idle_process_user_hook()
-{
-    __WFI();
-}
-#endif
 
 //------------------------------------------------------------------------------
 extern "C" void USART3_IRQHandler()
 {
-    OS::TISRW isr;
     EspUart::handle_rx_isr();
     esp_rx_event.signal_isr();
 }

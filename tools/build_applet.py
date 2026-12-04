@@ -224,6 +224,12 @@ def build(name: str, entry: pathlib.Path, cxx: str, out_dir: pathlib.Path) -> pa
     )
     app = out_dir / f"{name}.app"
     app.write_bytes(header + image + reloc_bytes)
+    manifest = entry.parent / "manifest.json"
+    if manifest.is_file():
+        import json as _json
+        compact = _json.dumps(_json.loads(manifest.read_text(encoding="utf-8")),
+                              separators=(",", ":"), ensure_ascii=False)
+        (out_dir / f"{name}.json").write_text(compact, encoding="utf-8")
     print(f"{app}: {len(header) + len(image) + len(reloc_bytes)} bytes "
           f"(image {image_size}, memory {mem_size}, {len(relocs)} relocations)")
     return app

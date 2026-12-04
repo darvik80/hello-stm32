@@ -555,7 +555,7 @@ void handle_attributes_payload(etl::string_view payload) noexcept
 void send_rpc_reply(etl::string_view req_id, int code, const char* msg,
                     etl::string_view data_json = {}) noexcept
 {
-    char buf[512];
+    char buf[768];
     StrBuf sb{buf, sizeof buf};
     sb.put('{');
     if (g_iot.use_coap) {
@@ -684,8 +684,90 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
+        if (action == "info") {
+            etl::string_view name_sv;
+            if (!json_get_string(params, "name", name_sv) || !valid_applet_name(name_sv)) {
+                send_rpc_reply(req_id, 400, "invalid applet name");
+                return;
+            }
+            char name[16];
+            std::memcpy(name, name_sv.data(), name_sv.size());
+            name[name_sv.size()] = '\0';
+
+            char out[640];
+            StrBuf ob{out, sizeof out};
+            ob.puts("{\"name\":");
+            ob.put_json_str(name);
+
+            // Runtime state from ModuleLoader.
+            const KernelAppletState st_e = g_k->applet->state(name);
+            const char* st_s = (st_e == KERNEL_APP_RUNNING) ? "running" :
+                               (st_e == KERNEL_APP_FAILED)  ? "failed"  :
+                               (st_e == KERNEL_APP_MISSING) ? "missing" : "stopped";
+            uint32_t ram = 0, refs = 0;
+            const uint32_t cnt = g_k->applet->count ? g_k->applet->count() : 0u;
+            for (uint32_t i = 0; i < cnt; ++i) {
+                KernelAppletStatus info{};
+                if (g_k->applet->info(i, &info) && info.name && std::strcmp(info.name, name) == 0) {
+                    ram = info.mem_bytes;
+                    refs = info.refcount;
+                    break;
+                }
+            }
+            ob.puts(",\"state\":");
+            ob.put_json_str(st_s);
+            ob.puts(",\"ram\":");
+            ob.put_u64(ram);
+            ob.puts(",\"refs\":");
+            ob.put_u64(refs);
+
+            // Read /flash/apps/<name>.json manifest if present.
+            if (g_k->fs && g_k->fs->open_read && g_k->fs->read_at && g_k->fs->close_read) {
+                char mpath[32];
+                StrBuf mp{mpath, sizeof mpath};
+                mp.puts("apps/");
+                mp.puts(name);
+                mp.puts(".json");
+                uint32_t msz = 0;
+                if (g_k->fs->open_read(KERNEL_VOL_FLASH, mp.data, &msz) && msz > 0 && msz < 440u) {
+                    char mbuf[448];
+                    const int mn = g_k->fs->read_at(KERNEL_VOL_FLASH, 0, reinterpret_cast<uint8_t*>(mbuf), msz);
+                    g_k->fs->close_read(KERNEL_VOL_FLASH);
+                    if (mn > 0) {
+                        ob.puts(",\"manifest\":");
+                        ob.put_sv(etl::string_view(mbuf, static_cast<size_t>(mn)));
+                    }
+                } else if (msz > 0) {
+                    g_k->fs->close_read(KERNEL_VOL_FLASH);
+                }
+
+                // Read /flash/cfg/<name>.json config if present.
+                char cpath[32];
+                StrBuf cp{cpath, sizeof cpath};
+                cp.puts("cfg/");
+                cp.puts(name);
+                cp.puts(".json");
+                uint32_t csz = 0;
+                if (g_k->fs->open_read(KERNEL_VOL_FLASH, cp.data, &csz) && csz > 0 && csz < 128u) {
+                    char cbuf[128];
+                    const int cn = g_k->fs->read_at(KERNEL_VOL_FLASH, 0, reinterpret_cast<uint8_t*>(cbuf), csz);
+                    g_k->fs->close_read(KERNEL_VOL_FLASH);
+                    if (cn > 0) {
+                        ob.puts(",\"config\":");
+                        ob.put_sv(etl::string_view(cbuf, static_cast<size_t>(cn)));
+                    }
+                } else if (csz > 0) {
+                    g_k->fs->close_read(KERNEL_VOL_FLASH);
+                }
+            }
+
+            ob.put('}');
+            send_rpc_reply(req_id, 0, "ok", etl::string_view(ob.data, ob.len));
+            return;
+        }
+
         if (action != "start" && action != "stop" && action != "restart" && action != "remove") {
-            send_rpc_reply(req_id, 400, "invalid action (use list|status|start|stop|restart|remove)");
+            send_rpc_reply(req_id, 400, "invalid action (use list|info|status|start|stop|restart|remove)");
             return;
         }
 

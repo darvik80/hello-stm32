@@ -22,7 +22,7 @@ private:
 
 uint32_t ticks_ms() noexcept
 {
-    return static_cast<uint32_t>(OS::get_tick_count());
+    return kernel::rtos::ticks_ms();
 }
 
 void parse_ip_line(const char* line, char* out, size_t cap) noexcept
@@ -46,8 +46,8 @@ void parse_ip_line(const char* line, char* out, size_t cap) noexcept
 
 } // namespace
 
-EspAtNetDriver::EspAtNetDriver(EspUart& uart, OS::TEventFlag& esp_wake,
-                               OS::TEventFlag& app_wake) noexcept
+EspAtNetDriver::EspAtNetDriver(EspUart& uart, kernel::rtos::Event& esp_wake,
+                               kernel::rtos::Event& app_wake) noexcept
     : uart_(uart), esp_wake_(esp_wake), app_wake_(app_wake)
 {
 }
@@ -315,7 +315,7 @@ void EspAtNetDriver::exec_bringup(Cmd& c) noexcept
     for (uint32_t b : kKnownBauds) {
         uart_.set_baud(b);
         baud_ = b;
-        OS::sleep(20);
+        kernel::rtos::sleep_ms(20);
         for (int tries = 0; tries < 3 && !alive; ++tries) {
             if (exec_at_sync("AT", 300)) alive = true;
         }
@@ -335,7 +335,7 @@ void EspAtNetDriver::exec_bringup(Cmd& c) noexcept
         std::snprintf(bcmd, sizeof bcmd, "AT+UART_CUR=%lu,8,1,0,0",
                       static_cast<unsigned long>(kTargetBaud));
         if (exec_at_sync(bcmd, 500)) {
-            OS::sleep(30);
+            kernel::rtos::sleep_ms(30);
             uart_.set_baud(kTargetBaud);
             baud_ = kTargetBaud;
             exec_at_sync("AT", 500);
@@ -365,7 +365,7 @@ void EspAtNetDriver::exec_bringup(Cmd& c) noexcept
             std::snprintf(ip_, sizeof ip_, "%s", ip_scratch_);
             break;
         }
-        OS::sleep(500);
+        kernel::rtos::sleep_ms(500);
     }
     if (ip_[0] == '\0') {
         LOG_WARN("esp", "no station IP");

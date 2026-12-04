@@ -1,0 +1,9 @@
+{
+  "name": "site",
+  "title": "Static Web Site",
+  "version": "1.0.0",
+  "description": "Serves static files, gzip assets, and HTML 404 from /flash/site/",
+  "exports": [],
+  "deps": ["http"],
+  "properties": []
+}

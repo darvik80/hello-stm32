@@ -15,11 +15,10 @@
 #include <cstddef>
 #include <cstdint>
 
-#include <scmRTOS.h>
-
 #include "esp-at/esp_uart.h"
 #include "kernel/net_ipd.h"
 #include "kernel/net_mux.h"
+#include "kernel/rtos.h"
 
 class EspAtNetDriver final : public kernel::NetDriver {
 public:
@@ -28,7 +27,7 @@ public:
     static constexpr uint16_t kChunkCap    = 256;   ///< Matches NetIpdParser::kChunkCap.
     static constexpr uint32_t kSendChunk   = 1024;  ///< Bytes per AT+CIPSEND.
 
-    EspAtNetDriver(EspUart& uart, OS::TEventFlag& esp_wake, OS::TEventFlag& app_wake) noexcept;
+    EspAtNetDriver(EspUart& uart, kernel::rtos::Event& esp_wake, kernel::rtos::Event& app_wake) noexcept;
 
     /** @brief Configure Wi-Fi credentials so TProcEsp brings up the link automatically. */
     void set_wifi_creds(const char* ssid, const char* pass) noexcept
@@ -112,12 +111,12 @@ private:
     static void s_on_ipd_end(uint8_t id, void* ctx);
 
     EspUart&             uart_;
-    OS::TEventFlag&      esp_wake_;
-    OS::TEventFlag&      app_wake_;
+    kernel::rtos::Event& esp_wake_;
+    kernel::rtos::Event& app_wake_;
     kernel::NetIpdParser parser_;
 
-    OS::TMutex           cmd_mutex_;
-    OS::TEventFlag       cmd_done_;
+    kernel::rtos::Mutex  cmd_mutex_;
+    kernel::rtos::Event  cmd_done_;
     Cmd* volatile        pending_cmd_ = nullptr;
 
     // Synchronous reply state owned exclusively by TProcEsp during exec_*_sync().

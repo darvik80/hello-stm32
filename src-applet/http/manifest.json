@@ -1,0 +1,9 @@
+{
+  "name": "http",
+  "title": "HTTP/1.1 Server",
+  "version": "1.0.0",
+  "description": "Event-driven HTTP/1.1 server and API router over kernel.net",
+  "exports": ["http.v1"],
+  "deps": [],
+  "properties": []
+}

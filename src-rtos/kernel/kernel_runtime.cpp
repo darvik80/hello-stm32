@@ -66,7 +66,7 @@ constexpr char kAutostartPath[] = "apps/autostart.txt";
 const char* const kDefaultApps[] = {"http", "store", "site", "iot"};
 
 BoardCallbacks g_cb{};
-OS::TMutex     g_fs_mutex;
+kernel::rtos::Mutex g_fs_mutex;
 uint8_t        g_suppress_autostart_save = 0;
 uint32_t       g_irq_saved = 0;
 
@@ -91,7 +91,7 @@ void*           g_ext_log_ctx  = nullptr;
 
 uint32_t rtos_now_ms(void*)
 {
-    return static_cast<uint32_t>(OS::get_tick_count());
+    return kernel::rtos::ticks_ms();
 }
 
 void irq_lock(void*)
@@ -112,7 +112,6 @@ void wake_app(void*)
 
 void wake_app_isr(void*)
 {
-    OS::TISRW ISRW;
     if (g_cb.app_wake) g_cb.app_wake->signal_isr();
 }
 
@@ -225,8 +224,8 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     NetMux::bind_api(&g_mux, g_net_api);
 
     // 3. Sys API
-    g_sys_api.now_ms   = []() -> uint32_t { return static_cast<uint32_t>(OS::get_tick_count()); };
-    g_sys_api.uptime_s = []() -> uint32_t { return static_cast<uint32_t>(OS::get_tick_count() / 1000u); };
+    g_sys_api.now_ms   = []() -> uint32_t { return kernel::rtos::ticks_ms(); };
+    g_sys_api.uptime_s = []() -> uint32_t { return kernel::rtos::ticks_ms() / 1000u; };
     g_sys_api.reboot   = [](uint32_t d) { if (g_cb.reboot) g_cb.reboot(d); };
     g_sys_api.alloc    = [](size_t n) -> void* { return std::malloc(n); };
     g_sys_api.free     = [](void* p) { std::free(p); };
@@ -280,14 +279,14 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         return vol_of(v) != nullptr ? 1 : 0;
     };
     g_fs_api.usage = [](KernelVolume v, uint32_t* u, uint32_t* t, uint32_t* bs) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         if (!vol || !u || !t) return 0;
         if (bs) *bs = 4096u;
         return vol->usage(*u, *t) ? 1 : 0;
     };
     g_fs_api.stat = [](KernelVolume v, const char* path, KernelFileStat* out) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         if (!vol || !out) return 0;
         bool dir = false;
@@ -296,19 +295,19 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         return 1;
     };
     g_fs_api.list_dir = [](KernelVolume v, const char* path, KernelDirCb cb_fn, void* ctx) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         if (!vol || !cb_fn) return 0;
         DirBridgeCtx b{cb_fn, ctx};
         return vol->list_dir(path, dir_bridge, &b) ? 1 : 0;
     };
     g_fs_api.remove = [](KernelVolume v, const char* path) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return (vol && vol->remove(path)) ? 1 : 0;
     };
     g_fs_api.open_read = [](KernelVolume v, const char* path, uint32_t* size) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         uint32_t s = 0;
         if (!vol || !vol->open_read(path, s)) return 0;
@@ -316,35 +315,35 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
         return 1;
     };
     g_fs_api.read_at = [](KernelVolume v, uint32_t off, uint8_t* dst, uint32_t cap) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return vol ? vol->read_at(off, dst, cap) : -1;
     };
     g_fs_api.close_read = [](KernelVolume v) {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         if (LfsVolume* vol = vol_of(v)) vol->close_read();
     };
     g_fs_api.write_begin = [](KernelVolume v, const char* path) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return (vol && vol->write_begin(path)) ? 1 : 0;
     };
     g_fs_api.write_chunk = [](KernelVolume v, const uint8_t* d, uint32_t n) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return (vol && vol->write_chunk(d, n)) ? 1 : 0;
     };
     g_fs_api.write_end = [](KernelVolume v) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return (vol && vol->write_end()) ? 1 : 0;
     };
     g_fs_api.write_abort = [](KernelVolume v) {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         if (LfsVolume* vol = vol_of(v)) vol->write_abort();
     };
     g_fs_api.format = [](KernelVolume v) -> int {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         LfsVolume* vol = vol_of(v);
         return (vol && vol->format()) ? 1 : 0;
     };
@@ -452,7 +451,7 @@ void load_autostart() noexcept
     bool have = false;
 
     {
-        OS::TMutexLocker lk(g_fs_mutex);
+        kernel::rtos::MutexGuard lk(g_fs_mutex);
         if (flashfs::mounted()) {
             LfsVolume& vol = flashfs::volume();
             if (vol.open_read(kAutostartPath, size)) {
@@ -509,7 +508,7 @@ bool save_autostart() noexcept
         }
     }
 
-    OS::TMutexLocker lk(g_fs_mutex);
+    kernel::rtos::MutexGuard lk(g_fs_mutex);
     if (!flashfs::mounted()) return false;
     bool ok = flashfs::write_begin(kAutostartPath);
     if (ok && len > 0) ok = flashfs::write_chunk(list, static_cast<uint32_t>(len));
