@@ -95,6 +95,16 @@ sequenceDiagram
 * Если `uart.app` выгружается во время передачи файла, он сам обрабатывает `!ABORT`, чтобы не оставить открытый недописанный файл.
 * **USART2 RX на текущей плате не отвечает** (проверить разводку PA3, см. ниже). Рабочий канал — SWD-мост.
 
+## Консоль по RPC: `rpc.app`
+
+Та же команда, что у `uart.app`, но вход — RPC-метод **`cmd`** с параметром `line`. `iot.app` пересылает строку в экспорт `rpc.v1`, а ответ консоли приходит в поле `data.text`. Например, `cmd {"line": "APPS"}` возвращает `!OK http=running,…`.
+
+* Разрешены команды, которые завершаются за один вызов: `PING`, `LS`, `APPS`, `START`, `STOP`, `BOOT`.
+* Отклоняются с `!ERR command not allowed over RPC`: `PUT`, `D`, `END`, `ABORT`, `RM` (передача файлов) и `REBOOT`. Для перезагрузки есть RPC `reboot`.
+* Нельзя остановить из консоли `rpc`, `iot`, `coap`, `mqtt`: их код находится в стеке этого же вызова. `coap` и `mqtt` останавливаются RPC `applet`, который переключает транспорт (`scheduled`).
+* Текст ответа обрезается до 255 байт. Если `rpc.app` не запущен, `cmd` отвечает кодом `503`.
+* **Память.** `rpc.app` занимает около 5.8 КБ кучи апплетов. При одновременно запущенных `coap`, `mqtt` и `rpc` `iot` не стартовал (`!ERR out of memory`). Остановите `coap`: `iot` работает по `mqtt`.
+
 ---
 
 ## Загрузка и безопасный режим
@@ -189,6 +199,7 @@ sequenceDiagram
 | `site.app` | 4.3 КБ | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная) |
 | `coap.app` | 10.8 КБ | `coap.v1` | — | RFC 7252 CoAP + Observe + Block1/Block2, UDP или DTLS 1.2 PSK |
 | `mqtt.app` | 8.1 КБ | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS |
+| `rpc.app` | 5.3 КБ | `rpc.v1` | — | Консоль по RPC: метод `cmd` (команды `!…` из `uart` без передачи файлов и `!REBOOT`) |
 | `iot.app` | 16.5 КБ | — | `coap` или `mqtt` (выбирается во время работы) | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
 
 ---
@@ -237,7 +248,7 @@ sequenceDiagram
 
 **Порты.** MQTT всегда на `1883`. CoAP на `5684` (DTLS 1.2 PSK) или `5683` (plain UDP). Выбор между ними задаёт сборочный флаг `IOT_COAP_DTLS` (CMake, по умолчанию `1`). Он передаётся ядру как `config.iot_dtls` и не зависит от того, какой транспорт запущен.
 
-**Интеграция с IoT Platform.** `iot.app` публикует read-only атрибут **`features: ["applets"]`** и поддерживает RPC **`applet`** (`list | info | start | stop | restart | remove`) и **`applet-config`**. Спецификация для фронтенда и бэкенда платформы — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md).
+**Интеграция с IoT Platform.** `iot.app` публикует read-only атрибут **`features: ["applets"]`** и поддерживает RPC **`applet`** (`list | info | start | stop | restart | remove`), **`applet-config`** и **`cmd`** (консоль, пересылается в `rpc.app`). Спецификация для фронтенда и бэкенда платформы — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md).
 
 ![Управление апплетами устройства STM32F407 в Cogitor IoT](docs/iot-device-applets.png)
 

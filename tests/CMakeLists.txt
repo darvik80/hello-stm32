@@ -49,8 +49,10 @@ add_executable(host_tests
   mod_coap.cpp
   mod_mqtt.cpp
   mod_iot.cpp
+  mod_rpc.cpp
   applet_v4_web_test.cpp
   applet_v4_iot_test.cpp
+  applet_v4_rpc_test.cpp
   kernel_event_loop_test.cpp
   kernel_module_loader_test.cpp
   kernel_uart_loader_test.cpp

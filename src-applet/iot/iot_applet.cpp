@@ -18,6 +18,7 @@
 #include "etl/string_view.h"
 #include "kernel/kernel_api.h"
 #include "mqtt/mqtt_api.h"
+#include "rpc/rpc_api.h"
 
 namespace {
 
@@ -648,7 +649,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             "{\"name\":\"reboot\",\"label\":\"Reboot\",\"params\":[{\"name\":\"delayMs\",\"type\":\"number\",\"default\":500}]},"
             "{\"name\":\"applet\",\"label\":\"Applets\",\"params\":[{\"name\":\"action\",\"type\":\"string\",\"default\":\"list\"},{\"name\":\"name\",\"type\":\"string\"}]},"
             "{\"name\":\"applet-config\",\"label\":\"Applet config\",\"params\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"autostart\",\"type\":\"boolean\"}]},"
-            "{\"name\":\"led\",\"label\":\"Board LED\",\"params\":[{\"name\":\"on\",\"type\":\"boolean\"}]}"
+            "{\"name\":\"led\",\"label\":\"Board LED\",\"params\":[{\"name\":\"on\",\"type\":\"boolean\"}]},"
+            "{\"name\":\"cmd\",\"label\":\"Console\",\"params\":[{\"name\":\"line\",\"type\":\"string\"}]}"
             "]}";
         send_rpc_reply(req_id, 0, "ok", etl::string_view(kCatalog));
         return;
@@ -884,6 +886,38 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         StrBuf sb{data, sizeof data};
         sb.puts("{\"autostart\":");
         format_apps_object(sb);
+        sb.put('}');
+        send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
+        return;
+    }
+
+    if (method == "cmd") {
+        // Operator console: the line is run by the rpc applet (see rpc/rpc_api.h).
+        etl::string_view line;
+        if (!json_get_string(params, "line", line) || line.empty() || line.size() > 300) {
+            send_rpc_reply(req_id, 400, "missing line");
+            return;
+        }
+        char line_buf[320];
+        std::memcpy(line_buf, line.data(), line.size());
+        line_buf[line.size()] = '\0';
+
+        const RpcApiV1* rpc = (g_k && g_k->applet && g_k->applet->get_function)
+            ? static_cast<const RpcApiV1*>(g_k->applet->get_function("rpc", RPC_API_V1_NAME))
+            : nullptr;
+        if (!rpc || rpc->version != 1u || !rpc->exec) {
+            send_rpc_reply(req_id, 503, "rpc applet is not running");
+            return;
+        }
+        char text[256];                   // longer replies are truncated by rpc.app
+        if (rpc->exec(line_buf, text, sizeof text) != 0) {
+            send_rpc_reply(req_id, 400, "bad command line");
+            return;
+        }
+        char data[560];                   // text with JSON escapes at most ~2x, plus {"text":}
+        StrBuf sb{data, sizeof data};
+        sb.puts("{\"text\":");
+        sb.put_json_str(text);
         sb.put('}');
         send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
         return;

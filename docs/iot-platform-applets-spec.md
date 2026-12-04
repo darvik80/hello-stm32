@@ -134,6 +134,28 @@
 
 ---
 
+### 3.5. Консоль оператора — `cmd`
+
+Строка команд из `uart` (тот же разбор), выполняется апплетом `rpc`. Ответ — текст консоли.
+
+```json
+{ "method": "cmd", "params": { "line": "APPS" } }
+```
+
+Ответ (`data.text` содержит текст, который вернула бы консоль):
+
+```json
+{ "id": "42", "code": 0, "message": "ok", "data": { "text": "!OK http=running,store=running,...\n" } }
+```
+
+* Разрешены: `PING`, `LS <flash|sd> [dir]`, `APPS`, `START <name>`, `STOP <name>`, `BOOT [normal|safe]`. Префикс `!` необязателен.
+* Отклоняются с текстом `!ERR command not allowed over RPC`: `PUT`, `D`, `END`, `ABORT`, `RM`, `REBOOT` (перезагрузка — метод `reboot`).
+* `STOP rpc|iot|coap|mqtt` отклоняется с текстом `... is stopped with the applet RPC, not from the console`. Для `coap`/`mqtt` используйте `applet` `stop`.
+* Текст ответа обрезается до 255 байт.
+* Ошибки RPC: `400 missing line` (нет или пустой `line`, длиннее 300 байт), `503 rpc applet is not running` (апплет `rpc` не запущен).
+
+---
+
 ## 4. Требования к UI (`iot-platform`)
 
 1. **Вкладка `Applets`** на странице устройства (видна при `"applets" in reported.features`):

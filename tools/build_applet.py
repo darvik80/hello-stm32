@@ -95,6 +95,7 @@ EXTRA_SOURCES = {
     "coap": ["src-rtos/coap/coap_codec.cpp"],
     "mqtt": ["src-rtos/mqtt/mqtt_codec.cpp", "src-rtos/mqtt/mqtt_frame.cpp"],
     "uart": ["src-rtos/kernel/uart_loader.cpp"],
+    "rpc": ["src-rtos/kernel/uart_loader.cpp"],
 }
 
 
