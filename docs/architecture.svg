@@ -49,6 +49,12 @@
   <text x="755" y="148" text-anchor="middle" font-size="13" font-weight="600" fill="#334155">mqtt.app</text>
   <text x="755" y="164" text-anchor="middle" font-size="10.5" fill="#64748b">export: mqtt.v1 · TCP / TLS</text>
 
+  <!-- RPC console + install transfer (iot.app calls rpc.v1) -->
+  <rect x="290" y="128" width="130" height="46" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="355" y="148" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">rpc.app</text>
+  <text x="355" y="164" text-anchor="middle" font-size="10.5" fill="#1d4ed8">export: rpc.v1 · cmd</text>
+  <line x1="540" y1="100" x2="400" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+
   <line x1="595" y1="100" x2="555" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
   <line x1="685" y1="100" x2="725" y2="128" stroke="#64748b" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arr)"/>
 
