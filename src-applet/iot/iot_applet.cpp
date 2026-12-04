@@ -294,6 +294,7 @@ struct IotState {
     KernelTimerId      tx_action_tid   = 0;   ///< Deferred stop/restart of a transport applet.
     uint8_t            tx_action_kind  = kTxNone;
     bool               tx_action_restart = false;
+    uint8_t            tx_load_fails   = 0;   ///< Consecutive transport load failures; 3 -> reboot.
 
     LogEntry           log_ring[kLogRingCap]{};
     volatile uint32_t  log_head        = 0;
@@ -1440,10 +1441,21 @@ bool attach_transport(uint8_t kind) noexcept
         g_mqtt = static_cast<const MqttApiV1*>(g_k->applet->get_function(name, MQTT_API_V1_NAME));
         if (!g_mqtt || g_mqtt->version < 1u) { g_mqtt = nullptr; return false; }
     }
-    g_iot.tx          = kind;
-    g_iot.use_coap    = (kind == kTxCoap);
-    g_iot.excluded_tx = kTxNone;
+    g_iot.tx            = kind;
+    g_iot.use_coap      = (kind == kTxCoap);
+    g_iot.excluded_tx   = kTxNone;
+    g_iot.tx_load_fails = 0;
     return true;
+}
+
+void on_tx_load_failed() noexcept
+{
+    if (++g_iot.tx_load_fails >= 3u && g_k && g_k->sys && g_k->sys->reboot) {
+        log_msg(KERNEL_LOG_ERROR, "transport load failed 3x, rebooting");
+        g_k->sys->reboot(500u);
+        return;
+    }
+    schedule_reconnect();
 }
 
 /// Forget the attached transport without calling into it: its applet may already be gone.
@@ -1461,7 +1473,7 @@ void on_reconnect_timer(void*) noexcept
 {
     g_iot.reconnect_tid = 0;
     if (g_iot.tx == kTxNone && !attach_transport(pick_transport())) {
-        schedule_reconnect();
+        on_tx_load_failed();
         return;
     }
     begin_connect();
@@ -1485,7 +1497,7 @@ void on_net_up(KernelEvent, const void*, void*) noexcept
 {
     if (g_iot.online || g_iot.connecting) return;
     if (g_iot.tx == kTxNone && !attach_transport(pick_transport())) {
-        schedule_reconnect();
+        on_tx_load_failed();
         return;
     }
     begin_connect();
