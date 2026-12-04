@@ -136,7 +136,7 @@ add_executable(hello_rtos
   src-rtos/log.cpp
   src-rtos/kernel/event_loop.cpp
   src-rtos/kernel/module_loader.cpp
-  src-rtos/kernel/uart_loader.cpp
+  src-rtos/kernel/boot_guard.cpp
   src-rtos/kernel/net_mux.cpp
   src-rtos/kernel/net_ipd.cpp
   src-rtos/kernel/kernel_crypto.cpp
@@ -171,6 +171,8 @@ add_custom_command(
           --out ${APPLET_IMAGE_DIR}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_applet.py ${APPLET_SOURCES}
           ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/kernel/kernel_api.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/kernel/uart_loader.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/kernel/uart_loader.cpp
   COMMENT "Building applet images (build/apps/*.app)"
   VERBATIM
 )
@@ -267,7 +269,7 @@ foreach(_var IOT_HOST IOT_PRODUCT IOT_DEVICE IOT_TOKEN)
   endif()
 endforeach()
 
-foreach(_var IOT_PORT IOT_COAP_PORT IOT_COAP_DTLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
+foreach(_var IOT_COAP_DTLS IOT_TLS IOT_TOPIC_SHORT IOT_LOG_UPLOAD)
   set(${_var} "" CACHE STRING "Cogitor IoT ${_var}")
   if(${_var} STREQUAL "" AND NOT "$ENV{${_var}}" STREQUAL "")
     set(${_var} "$ENV{${_var}}")
@@ -276,16 +278,6 @@ foreach(_var IOT_PORT IOT_COAP_PORT IOT_COAP_DTLS IOT_TLS IOT_TOPIC_SHORT IOT_LO
     target_compile_definitions(hello_rtos PRIVATE ${_var}_VALUE=${${_var}})
   endif()
 endforeach()
-
-set(IOT_TRANSPORT "" CACHE STRING "Cogitor IoT transport: MQTT (1) or COAP (2)")
-if(IOT_TRANSPORT STREQUAL "" AND NOT "$ENV{IOT_TRANSPORT}" STREQUAL "")
-  set(IOT_TRANSPORT "$ENV{IOT_TRANSPORT}")
-endif()
-if(IOT_TRANSPORT STREQUAL "COAP" OR IOT_TRANSPORT STREQUAL "coap" OR IOT_TRANSPORT STREQUAL "2")
-  target_compile_definitions(hello_rtos PRIVATE IOT_TRANSPORT=2)
-elseif(IOT_TRANSPORT STREQUAL "MQTT" OR IOT_TRANSPORT STREQUAL "mqtt" OR IOT_TRANSPORT STREQUAL "1")
-  target_compile_definitions(hello_rtos PRIVATE IOT_TRANSPORT=1)
-endif()
 
 # Shared secret for HTTP PUT /fs/<path> (microSD upload, tools/upload.py). Empty disables
 # uploads. Unlike the Wi-Fi/IoT values it is compiled into the image: anyone holding the

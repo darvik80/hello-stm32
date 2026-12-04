@@ -3,7 +3,8 @@
  * @brief ABI 4 Cogitor IoT v1 client applet.
  *
  * Pure event-driven IoT client running on the microkernel EventLoop (no OS thread).
- * Dynamically binds to `coap.v1` or `mqtt.v1` according to `kernel.config->iot_transport()`,
+ * Binds to `coap.v1` or `mqtt.v1` at run time: the running transport applet is used (coap
+ * preferred when both run). Stopping the attached transport switches to the other one.
  * using `kernel.crypto->sha256` for DTLS PSK derivation, `kernel.sys->metrics` for
  * telemetry, `kernel.log->set_sink` for log upload, and `kernel.applet` for remote
  * applet lifecycle management (`app` RPC + desired `apps` attributes).
@@ -260,7 +261,14 @@ struct LogEntry {
     char           msg[kLogEntryMax]{};
 };
 
+/// Transport kinds. The transport is a runtime choice: whichever of the coap / mqtt
+/// applets is running, or the preferred one when neither is.
+enum : uint8_t { kTxNone = 0, kTxCoap = 1, kTxMqtt = 2 };
+
 struct IotState {
+    uint8_t            tx              = kTxNone;   ///< Active transport (kTxNone while detached).
+    uint8_t            excluded_tx     = kTxNone;   ///< Transport that was just stopped: never pick it.
+    bool               prefer_coap     = true;      ///< Tie-break when both transports run.
     bool               use_coap        = true;
     bool               online          = false;
     bool               connecting      = false;
@@ -277,10 +285,14 @@ struct IotState {
     uint32_t           ntp_last_ms     = 0;
 
     KernelEventSubId   net_up_lid      = 0;
+    KernelEventSubId   app_chg_lid     = 0;
     KernelTimerId      reconnect_tid   = 0;
     KernelTimerId      telemetry_tid   = 0;
     KernelTimerId      log_flush_tid   = 0;
     KernelTimerId      reboot_tid      = 0;
+    KernelTimerId      tx_action_tid   = 0;   ///< Deferred stop/restart of a transport applet.
+    uint8_t            tx_action_kind  = kTxNone;
+    bool               tx_action_restart = false;
 
     LogEntry           log_ring[kLogRingCap]{};
     volatile uint32_t  log_head        = 0;
@@ -340,7 +352,7 @@ bool iot_send(const char* coap_path, const char* mqtt_topic,
 
 void publish_attributes(const char* json, size_t len) noexcept
 {
-    iot_send("/v1/a", "a", json, len, true);
+    iot_send("/v1/a", "v1/me/a", json, len, true);
 }
 
 void report_apps() noexcept
@@ -392,7 +404,7 @@ void publish_telemetry() noexcept
     KernelMetrics m{};
     g_k->sys->metrics(&m);
 
-    char buf[320];
+    char buf[256];
     StrBuf sb{buf, sizeof buf};
     sb.puts("{\"uptimeSeconds\":");
     sb.put_u64(m.uptime_s);
@@ -419,7 +431,37 @@ void publish_telemetry() noexcept
     }
     sb.put('}');
 
-    iot_send("/v1/t", "t", sb.data, sb.len, false);
+    iot_send("/v1/t", "v1/me/t", sb.data, sb.len, false);
+
+    // Second compact packet (< 256 B, avoids CoAP Block1 on NON): CCMRAM/crypto + external flash/SD.
+    char buf2[256];
+    StrBuf sb2{buf2, sizeof buf2};
+    sb2.put('{');
+    bool first = true;
+    auto sep = [&]() { if (!first) sb2.put(','); first = false; };
+    if (g_k->sys->ccm_metrics) {
+        KernelCcmMetrics cm{};
+        g_k->sys->ccm_metrics(&cm);
+        sep(); sb2.puts("\"ccmUsedBytes\":");    sb2.put_u64(cm.ccm_used_bytes);
+        sep(); sb2.puts("\"ccmTotalBytes\":");   sb2.put_u64(cm.ccm_total_bytes);
+        sep(); sb2.puts("\"cryptoPoolBytes\":"); sb2.put_u64(cm.crypto_pool_bytes);
+    }
+    if (g_k->fs && g_k->fs->usage) {
+        uint32_t used_blk = 0, total_blk = 0, blk_sz = 0;
+        if (g_k->fs->usage(KERNEL_VOL_FLASH, &used_blk, &total_blk, &blk_sz)) {
+            sep(); sb2.puts("\"extFlashUsedBytes\":");  sb2.put_u64(static_cast<uint64_t>(used_blk) * blk_sz);
+            sep(); sb2.puts("\"extFlashTotalBytes\":"); sb2.put_u64(static_cast<uint64_t>(total_blk) * blk_sz);
+        }
+        used_blk = total_blk = blk_sz = 0;
+        if (g_k->fs->usage(KERNEL_VOL_CARD, &used_blk, &total_blk, &blk_sz)) {
+            sep(); sb2.puts("\"sdUsedBytes\":");  sb2.put_u64(static_cast<uint64_t>(used_blk) * blk_sz);
+            sep(); sb2.puts("\"sdTotalBytes\":"); sb2.put_u64(static_cast<uint64_t>(total_blk) * blk_sz);
+        }
+    }
+    if (!first) {
+        sb2.put('}');
+        iot_send("/v1/t", "v1/me/t", sb2.data, sb2.len, false);
+    }
 }
 
 //--- Desired attributes handler ---
@@ -552,18 +594,25 @@ void handle_attributes_payload(etl::string_view payload) noexcept
 
 //--- RPC handler ---
 
+/// Transport kind of an applet name ("coap" / "mqtt"), kTxNone for anything else.
+uint8_t transport_kind_of(const char* name) noexcept
+{
+    if (std::strcmp(name, "coap") == 0) return kTxCoap;
+    if (std::strcmp(name, "mqtt") == 0) return kTxMqtt;
+    return kTxNone;
+}
+
+void schedule_tx_action(uint8_t kind, bool restart) noexcept;
+
 void send_rpc_reply(etl::string_view req_id, int code, const char* msg,
                     etl::string_view data_json = {}) noexcept
 {
     char buf[768];
     StrBuf sb{buf, sizeof buf};
     sb.put('{');
-    if (g_iot.use_coap) {
-        sb.puts("\"id\":\"");
-        sb.put_sv(req_id);
-        sb.puts("\",");
-    }
-    sb.puts("\"code\":");
+    sb.puts("\"id\":\"");
+    sb.put_sv(req_id);
+    sb.puts("\",\"code\":");
     sb.put_i64(code);
     sb.puts(",\"message\":");
     sb.put_json_str(msg ? msg : "");
@@ -573,15 +622,7 @@ void send_rpc_reply(etl::string_view req_id, int code, const char* msg,
     }
     sb.put('}');
 
-    if (g_iot.use_coap) {
-        iot_send("/v1/r/res", "", sb.data, sb.len, true);
-    } else {
-        char path[64];
-        StrBuf pb{path, sizeof path};
-        pb.puts("r/res/");
-        pb.put_sv(req_id);
-        iot_send("", pb.data, sb.data, sb.len, true);
-    }
+    iot_send("/v1/r/res", "v1/me/r/res", sb.data, sb.len, true);
 }
 
 void on_reboot_timer(void*) noexcept
@@ -803,6 +844,16 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
+        // A transport can be the applet that delivered this very request (CoAP observe,
+        // MQTT publish). Unloading it here would free the code we are running in: reply
+        // first, then stop/restart from the event loop.
+        const uint8_t tx_kind = transport_kind_of(name);
+        if (tx_kind != kTxNone && (action == "stop" || action == "restart")) {
+            send_rpc_reply(req_id, 0, "scheduled");
+            schedule_tx_action(tx_kind, action == "restart");
+            return;
+        }
+
         char err[48] = {};
         int ok = 0;
         if (action == "start") {
@@ -879,7 +930,7 @@ void request_ntp() noexcept
             },
             nullptr);
     } else if (!g_iot.use_coap && g_mqtt && g_mqtt->connected()) {
-        g_mqtt->publish("ntp/req/1", reinterpret_cast<const uint8_t*>(sb.data),
+        g_mqtt->publish("v1/me/n/req", reinterpret_cast<const uint8_t*>(sb.data),
                         static_cast<uint32_t>(sb.len), 1u, 0);
     }
 }
@@ -941,7 +992,7 @@ void flush_logs() noexcept
     sb.put(']');
 
     if (sent > 0) {
-        iot_send("/v1/l", "l", sb.data, sb.len, false);
+        iot_send("/v1/l", "v1/me/l", sb.data, sb.len, false);
     }
     g_iot.in_log_flush = false;
 }
@@ -1028,13 +1079,13 @@ void on_transport_ready() noexcept
             },
             nullptr);
     } else if (!g_iot.use_coap && g_mqtt) {
-        g_mqtt->subscribe("a/upd", 1u);
-        g_mqtt->subscribe("a/res/+", 1u);
-        g_mqtt->subscribe("r/cmd/+", 1u);
-        g_mqtt->subscribe("ntp/res/+", 1u);
+        g_mqtt->subscribe("v1/me/a/upd", 1u);
+        g_mqtt->subscribe("v1/me/a/res", 1u);
+        g_mqtt->subscribe("v1/me/r/req", 1u);
+        g_mqtt->subscribe("v1/me/n/res", 1u);
         publish_device_info();
         static const char kReq[] = "{\"desired\":true}";
-        g_mqtt->publish("a/req/1", reinterpret_cast<const uint8_t*>(kReq), sizeof(kReq) - 1, 1u, 0);
+        g_mqtt->publish("v1/me/a/req", reinterpret_cast<const uint8_t*>(kReq), sizeof(kReq) - 1, 1u, 0);
     }
 
     request_ntp();
@@ -1061,13 +1112,29 @@ void on_mqtt_msg(const char* topic, const uint8_t* payload, uint32_t len, void*)
     if (!topic || !payload) return;
     const etl::string_view t(topic);
     const etl::string_view body(reinterpret_cast<const char*>(payload), len);
-    if (t == "a/upd" || (t.size() > 6 && std::memcmp(t.data(), "a/res/", 6) == 0)) {
+    if (t == "v1/me/a/upd" || t == "v1/me/a/res") {
         handle_attributes_payload(body);
-    } else if (t.size() > 6 && std::memcmp(t.data(), "r/cmd/", 6) == 0) {
-        handle_rpc_request(etl::string_view(t.data() + 6, t.size() - 6), body);
-    } else if (t.size() > 8 && std::memcmp(t.data(), "ntp/res/", 8) == 0) {
+    } else if (t == "v1/me/r/req") {
+        etl::string_view id_raw;
+        if (!json_find_raw(body, "id", id_raw) || id_raw.empty()) return;
+        if (id_raw.size() >= 2 && id_raw.front() == '"' && id_raw.back() == '"') {
+            id_raw = etl::string_view(id_raw.data() + 1, id_raw.size() - 2);
+        }
+        handle_rpc_request(id_raw, body);
+    } else if (t == "v1/me/n/res") {
         handle_ntp_response(body);
     }
+}
+
+constexpr uint16_t kMqttPort      = 1883;
+constexpr uint16_t kCoapPlainPort = 5683;
+constexpr uint16_t kCoapDtlsPort  = 5684;
+
+/// CoAP port follows the DTLS setting (kernel config); MQTT always uses 1883.
+uint16_t coap_port() noexcept
+{
+    const bool dtls = g_k && g_k->config && g_k->config->iot_dtls && g_k->config->iot_dtls() != 0;
+    return dtls ? kCoapDtlsPort : kCoapPlainPort;
 }
 
 void begin_connect() noexcept
@@ -1076,7 +1143,7 @@ void begin_connect() noexcept
     if (!g_k->net->is_up || !g_k->net->is_up()) return;
 
     const char* host    = g_k->config->iot_host();
-    const uint16_t port = g_k->config->iot_port();
+    const uint16_t port = g_iot.use_coap ? coap_port() : kMqttPort;
     const char* product = g_k->config->iot_product();
     const char* device  = g_k->config->iot_device();
     const char* token   = g_k->config->iot_token();
@@ -1146,10 +1213,86 @@ void begin_connect() noexcept
     }
 }
 
+//--- Transport selection (runtime) ---
+//
+// Exactly one of the coap / mqtt applets is attached while iot runs. The choice is made
+// at iot start from what is running: the preferred transport when both run, the running
+// one when just one does, and the preferred one (loaded) when neither does. When the
+// attached applet is stopped, iot drops it and attaches the other one. Stopping a
+// transport therefore starts the other; starting or stopping the idle one changes nothing.
+
+bool applet_running(const char* name) noexcept
+{
+    return g_k && g_k->applet && g_k->applet->state &&
+           g_k->applet->state(name) == KERNEL_APP_RUNNING;
+}
+
+const char* tx_name(uint8_t kind) noexcept
+{
+    return kind == kTxCoap ? "coap" : "mqtt";
+}
+
+uint8_t pick_transport() noexcept
+{
+    if (g_iot.excluded_tx != kTxNone) {
+        return g_iot.excluded_tx == kTxCoap ? kTxMqtt : kTxCoap;
+    }
+    const uint8_t pref  = g_iot.prefer_coap ? kTxCoap : kTxMqtt;
+    const uint8_t other = (pref == kTxCoap) ? kTxMqtt : kTxCoap;
+    if (applet_running(tx_name(pref)))  return pref;
+    if (applet_running(tx_name(other))) return other;
+    return pref;
+}
+
+/// Load the transport applet if it is not running and bind its API.
+bool attach_transport(uint8_t kind) noexcept
+{
+    if (!g_k || !g_k->applet || !g_k->applet->load || !g_k->applet->get_function) return false;
+    const char* name = tx_name(kind);
+    char err[48] = {};
+    if (!g_k->applet->load(name, err, sizeof err)) {
+        log_msg(KERNEL_LOG_WARN, "transport applet failed to load");
+        return false;
+    }
+    if (kind == kTxCoap) {
+        g_coap = static_cast<const CoapApiV1*>(g_k->applet->get_function(name, COAP_API_V1_NAME));
+        if (!g_coap || g_coap->version < 1u) { g_coap = nullptr; return false; }
+    } else {
+        g_mqtt = static_cast<const MqttApiV1*>(g_k->applet->get_function(name, MQTT_API_V1_NAME));
+        if (!g_mqtt || g_mqtt->version < 1u) { g_mqtt = nullptr; return false; }
+    }
+    g_iot.tx          = kind;
+    g_iot.use_coap    = (kind == kTxCoap);
+    g_iot.excluded_tx = kTxNone;
+    return true;
+}
+
+/// Forget the attached transport without calling into it: its applet may already be gone.
+void detach_transport() noexcept
+{
+    stop_active_timers();
+    g_coap = nullptr;
+    g_mqtt = nullptr;
+    g_iot.tx         = kTxNone;
+    g_iot.online     = false;
+    g_iot.connecting = false;
+}
+
 void on_reconnect_timer(void*) noexcept
 {
     g_iot.reconnect_tid = 0;
+    if (g_iot.tx == kTxNone && !attach_transport(pick_transport())) {
+        schedule_reconnect();
+        return;
+    }
     begin_connect();
+}
+
+void schedule_connect_in(uint32_t ms) noexcept
+{
+    if (!g_k || !g_k->loop || !g_k->loop->timer_add) return;
+    if (g_iot.reconnect_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.reconnect_tid);
+    g_iot.reconnect_tid = g_k->loop->timer_add(ms, 0, on_reconnect_timer, nullptr);
 }
 
 void schedule_reconnect() noexcept
@@ -1161,9 +1304,63 @@ void schedule_reconnect() noexcept
 
 void on_net_up(KernelEvent, const void*, void*) noexcept
 {
-    if (!g_iot.online && !g_iot.connecting) {
-        begin_connect();
+    if (g_iot.online || g_iot.connecting) return;
+    if (g_iot.tx == kTxNone && !attach_transport(pick_transport())) {
+        schedule_reconnect();
+        return;
     }
+    begin_connect();
+}
+
+/// APP_CHG from the module loader, raised after an applet changed state. Only the stop
+/// of the attached transport matters. Called from inside unload(), so it must not call
+/// into the stopped applet; it only drops the pointers and schedules the switch.
+void on_app_chg(KernelEvent, const void* arg, void*) noexcept
+{
+    const char* name = static_cast<const char*>(arg);
+    if (!name || g_iot.tx == kTxNone) return;
+    if (std::strcmp(name, tx_name(g_iot.tx)) != 0) return;
+    if (applet_running(name)) return;
+
+    log_msg(KERNEL_LOG_WARN, "transport stopped: switching to the other one");
+    g_iot.excluded_tx = g_iot.tx;
+    detach_transport();
+    schedule_connect_in(50u);
+}
+
+/// Deferred stop / restart of a transport applet (see the applet RPC branch).
+void on_tx_action(void*) noexcept
+{
+    g_iot.tx_action_tid = 0;
+    const uint8_t kind = g_iot.tx_action_kind;
+    if (kind == kTxNone || !g_k || !g_k->applet) return;
+
+    const char* name = tx_name(kind);
+    const bool was_attached = (g_iot.tx == kind);
+    char err[48] = {};
+    if (g_iot.tx_action_restart) {
+        // Same transport comes back: drop the pointers first, then reload and reattach.
+        if (was_attached) detach_transport();
+        if (applet_running(name)) g_k->applet->unload(name, err, sizeof err);
+        g_k->applet->load(name, err, sizeof err);
+        if (was_attached) {
+            if (attach_transport(kind)) schedule_connect_in(50u);
+            else schedule_reconnect();
+        }
+    } else {
+        // Stop: the APP_CHG handler detaches and attaches the other transport.
+        g_k->applet->unload(name, err, sizeof err);
+    }
+}
+
+void schedule_tx_action(uint8_t kind, bool restart) noexcept
+{
+    if (!g_k || !g_k->loop || !g_k->loop->timer_add) return;
+    g_iot.tx_action_kind    = kind;
+    g_iot.tx_action_restart = restart;
+    if (g_iot.tx_action_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.tx_action_tid);
+    // Long enough for the RPC reply to leave through the transport that is about to stop.
+    g_iot.tx_action_tid = g_k->loop->timer_add(400u, 0, on_tx_action, nullptr);
 }
 
 //--- AppletModule lifecycle ---
@@ -1177,26 +1374,17 @@ int iot_init(const KernelApi* kernel) noexcept
 
     if (!g_k || !g_k->config || !g_k->applet || !g_k->loop) return -1;
 
-    g_iot.use_coap = (g_k->config->iot_transport && g_k->config->iot_transport() == KERNEL_IOT_COAP);
-
-    char err[48];
-    if (g_iot.use_coap) {
-        if (!g_k->applet->load("coap", err, sizeof err)) return -2;
-        g_coap = static_cast<const CoapApiV1*>(g_k->applet->get_function("coap", COAP_API_V1_NAME));
-        if (!g_coap || g_coap->version < 1u) return -3;
-    } else {
-        if (!g_k->applet->load("mqtt", err, sizeof err)) return -2;
-        g_mqtt = static_cast<const MqttApiV1*>(g_k->applet->get_function("mqtt", MQTT_API_V1_NAME));
-        if (!g_mqtt || g_mqtt->version < 1u) return -3;
-    }
-
     load_iot_cfg();
+
+    // Transport is chosen from what is running (coap/mqtt), see pick_transport().
+    if (!attach_transport(pick_transport())) return -2;
 
     if (g_k->log && g_k->log->set_sink) {
         g_k->log->set_sink(on_kernel_log, g_iot.log_level, nullptr);
     }
 
-    g_iot.net_up_lid = g_k->loop->on_event(KERNEL_EVT_NET_UP, on_net_up, nullptr);
+    g_iot.net_up_lid  = g_k->loop->on_event(KERNEL_EVT_NET_UP, on_net_up, nullptr);
+    g_iot.app_chg_lid = g_k->loop->on_event(KERNEL_EVT_APP_CHG, on_app_chg, nullptr);
 
     if (g_k->net && g_k->net->is_up && g_k->net->is_up()) {
         // Connect asynchronously on the next tick so init() returns cleanly first.
@@ -1213,8 +1401,12 @@ void iot_deinit() noexcept
     stop_active_timers();
     if (g_k && g_k->loop) {
         if (g_iot.net_up_lid > 0 && g_k->loop->off_event) g_k->loop->off_event(g_iot.net_up_lid);
+        if (g_iot.app_chg_lid > 0 && g_k->loop->off_event) g_k->loop->off_event(g_iot.app_chg_lid);
         if (g_iot.reconnect_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.reconnect_tid);
         if (g_iot.reboot_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.reboot_tid);
+        if (g_iot.tx_action_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.tx_action_tid);
+        g_iot.app_chg_lid = 0;
+        g_iot.tx_action_tid = 0;
     }
     if (g_coap && g_coap->connected()) {
         static const char kOff[] = "{\"online\":false,\"reason\":\"unload\"}";

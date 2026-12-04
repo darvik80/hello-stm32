@@ -23,6 +23,15 @@ constexpr size_t   kRxBufCap       = 1024;
 constexpr size_t   kTxBufCap       = 384;
 constexpr uint16_t kDefaultKeepS   = 60;
 
+// Must match the Topic Alias Maximum sent in CONNECT (mqtt_codec.cpp: kMqttInAliasSlots).
+constexpr uint8_t  kInAliasSlots    = 8;
+constexpr size_t   kInAliasTopicCap = 64;
+
+struct InAlias {
+    char    topic[kInAliasTopicCap];
+    uint8_t len;
+};
+
 const KernelApi* g_k = nullptr;
 
 struct MqttState {
@@ -48,10 +57,14 @@ struct MqttState {
 
     uint8_t           rx_buf[kRxBufCap]{};
     uint8_t           tx_buf[kTxBufCap]{};
+
+    // Server -> client topic aliases (MQTT 5). The server may define an alias on one
+    // PUBLISH and later send the alias alone; the table is cleared on every CONNECT.
+    InAlias           in_alias[kInAliasSlots];
 };
 
 MqttState       g_s{};
-MqttFrameReader g_reader(g_s.rx_buf, sizeof g_s.rx_buf);
+MqttFrameReader g_reader{};
 
 void copy_str(char* dst, size_t cap, const char* src) noexcept
 {
@@ -137,6 +150,7 @@ void start_ka_timer() noexcept
 
 bool send_connect_packet() noexcept
 {
+    std::memset(g_s.in_alias, 0, sizeof g_s.in_alias);
     Mqtt5Connect c{};
     c.client_id      = etl::string_view(g_s.client_id);
     c.username       = etl::string_view(g_s.username);
@@ -177,16 +191,38 @@ void handle_packet() noexcept
             teardown(true, -4);
             return;
         }
+        // Resolve the topic first. A non-empty topic with an alias defines it; an empty
+        // topic means "use the alias" (the server dropped the string on a repeat use).
+        char   topic[96];
+        size_t tlen = 0;
+        if (inc.topic_alias != 0) {
+            if (inc.topic_alias > kInAliasSlots) { teardown(true, -5); return; }
+            InAlias& slot = g_s.in_alias[inc.topic_alias - 1];
+            if (!inc.msg.topic.empty()) {
+                if (inc.msg.topic.size() > kInAliasTopicCap) { teardown(true, -5); return; }
+                std::memcpy(slot.topic, inc.msg.topic.data(), inc.msg.topic.size());
+                slot.len = static_cast<uint8_t>(inc.msg.topic.size());
+            } else if (slot.len == 0) {
+                teardown(true, -5);           // alias used before it was defined
+                return;
+            }
+            tlen = slot.len;
+            std::memcpy(topic, slot.topic, tlen);
+        } else if (!inc.msg.topic.empty()) {
+            tlen = inc.msg.topic.size() < sizeof(topic) - 1
+                       ? inc.msg.topic.size() : sizeof(topic) - 1;
+            std::memcpy(topic, inc.msg.topic.data(), tlen);
+        } else {
+            teardown(true, -4);               // empty topic without an alias
+            return;
+        }
+        topic[tlen] = '\0';
+
         if (inc.msg.qos == Mqtt5Qos::AtLeastOnce) {
             const size_t n = MqttCodec::puback(g_s.tx_buf, sizeof g_s.tx_buf, inc.packet_id);
             if (n > 0) send_raw(g_s.tx_buf, static_cast<uint32_t>(n));
         }
-        if (g_s.on_message && !inc.msg.topic.empty()) {
-            char topic[96];
-            const size_t tlen = inc.msg.topic.size() < sizeof(topic) - 1
-                                    ? inc.msg.topic.size() : sizeof(topic) - 1;
-            std::memcpy(topic, inc.msg.topic.data(), tlen);
-            topic[tlen] = '\0';
+        if (g_s.on_message) {
             g_s.on_message(topic, inc.msg.payload.data(),
                            static_cast<uint32_t>(inc.msg.payload.size()), g_s.user_ctx);
         }
@@ -380,9 +416,9 @@ const MqttApiV1 g_mqtt_v1 = {
 
 int mqtt_init(const KernelApi* kernel) noexcept
 {
-    g_k = kernel;
-    g_s = MqttState{};
-    g_reader.reset();
+    g_k      = kernel;
+    g_s      = MqttState{};
+    g_reader = MqttFrameReader(g_s.rx_buf, sizeof g_s.rx_buf);
     return 0;
 }
 

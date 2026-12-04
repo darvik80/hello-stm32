@@ -1,0 +1,9 @@
+{
+  "name": "uart",
+  "title": "Operator console",
+  "version": "1.0.0",
+  "description": "Line protocol over USART2 and the SWD bridge: files, applets, boot mode, reboot",
+  "exports": [],
+  "deps": [],
+  "properties": []
+}

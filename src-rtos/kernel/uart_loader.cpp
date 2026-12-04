@@ -1,10 +1,11 @@
 #include "kernel/uart_loader.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 #include "applet/applet_format.h"
+#include "applet_util.h"
 
 namespace kernel {
 
@@ -76,12 +77,22 @@ bool parse_vol(const char* s, KernelVolume& out) noexcept
     return false;
 }
 
+/// Strict unsigned parse (base 10 or 16). No libc: the loader is linked into uart.app.
 bool parse_u32(const char* s, int base, uint32_t& out) noexcept
 {
     if (!s || *s == '\0') return false;
-    char* end = nullptr;
-    const unsigned long v = std::strtoul(s, &end, base);
-    if (!end || *end != '\0') return false;
+    uint64_t v = 0;
+    for (const char* p = s; *p != '\0'; ++p) {
+        const char c = *p;
+        unsigned d = 0;
+        if (c >= '0' && c <= '9')      d = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a') + 10u;
+        else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A') + 10u;
+        else return false;
+        if (d >= static_cast<unsigned>(base)) return false;
+        v = v * static_cast<unsigned>(base) + d;
+        if (v > 0xFFFFFFFFu) return false;
+    }
     out = static_cast<uint32_t>(v);
     return true;
 }
@@ -107,12 +118,20 @@ int ls_cb(const char* name, uint32_t size, int is_dir, void* raw)
 {
     auto* c = static_cast<LsCtx*>(raw);
     if (std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0) return 1;
-    const int n = std::snprintf(c->buf + c->len, c->cap - c->len,
-                                is_dir ? "%s%s/" : "%s%s:%lu",
-                                c->len > 0 ? "," : "", name,
-                                static_cast<unsigned long>(size));
-    if (n <= 0 || c->len + static_cast<size_t>(n) >= c->cap - 2) return 0;
-    c->len += static_cast<size_t>(n);
+
+    char item[128];
+    applet_util::Text t(item, sizeof item);
+    if (c->len > 0) t.add(",");
+    t.add(name);
+    if (is_dir) t.add("/");
+    else        t.add(":").add_uint(size);
+    if (!t.ok()) return 0;
+
+    const size_t n = t.size();
+    if (c->len + n >= c->cap - 2) return 0;
+    std::memcpy(c->buf + c->len, item, n);
+    c->len += n;
+    c->buf[c->len] = '\0';
     return 1;
 }
 
@@ -132,8 +151,9 @@ void UartLoader::reply(const char* text) noexcept
 void UartLoader::reply_err(const char* reason) noexcept
 {
     char buf[96];
-    std::snprintf(buf, sizeof buf, "!ERR %s\n", reason ? reason : "error");
-    reply(buf);
+    applet_util::Text t(buf, sizeof buf);
+    t.add("!ERR ").add(reason ? reason : "error").add("\n");
+    reply(t.c_str());
 }
 
 void UartLoader::feed(const uint8_t* data, size_t len) noexcept
@@ -195,6 +215,8 @@ void UartLoader::handle_line(char* line) noexcept
         cmd_start(p);
     } else if (std::strcmp(cmd, "!STOP") == 0) {
         cmd_stop(p);
+    } else if (std::strcmp(cmd, "!BOOT") == 0) {
+        cmd_boot(p);
     } else if (std::strcmp(cmd, "!REBOOT") == 0) {
         reply("!OK\n");
         if (hooks_.reboot) hooks_.reboot(hooks_.ctx);
@@ -225,8 +247,9 @@ void UartLoader::cmd_ls(char* args) noexcept
         return;
     }
     char out[272];
-    std::snprintf(out, sizeof out, "!OK %s\n", buf);
-    reply(out);
+    applet_util::Text t(out, sizeof out);
+    t.add("!OK ").add(buf).add("\n");
+    reply(t.c_str());
 }
 
 void UartLoader::cmd_put(char* args) noexcept
@@ -316,8 +339,9 @@ void UartLoader::cmd_data(char* args) noexcept
     ++tx_next_seq_;
 
     char out[32];
-    std::snprintf(out, sizeof out, "!OK %lu\n", static_cast<unsigned long>(seq));
-    reply(out);
+    applet_util::Text t(out, sizeof out);
+    t.add("!OK ").add_uint(seq).add("\n");
+    reply(t.c_str());
 }
 
 void UartLoader::cmd_end() noexcept
@@ -347,8 +371,9 @@ void UartLoader::cmd_end() noexcept
     }
 
     char out[48];
-    std::snprintf(out, sizeof out, "!OK STORED %lu\n", static_cast<unsigned long>(tx_received_));
-    reply(out);
+    applet_util::Text t(out, sizeof out);
+    t.add("!OK STORED ").add_uint(tx_received_).add("\n");
+    reply(t.c_str());
 }
 
 void UartLoader::cmd_abort(bool send_reply) noexcept
@@ -387,21 +412,20 @@ void UartLoader::cmd_apps() noexcept
         reply_err("applet api unavailable");
         return;
     }
-    char buf[256];
-    size_t len = 0;
-    buf[0] = '\0';
+    char out[272];
+    applet_util::Text t(out, sizeof out);
+    t.add("!OK ");
+    bool first = true;
     const uint32_t count = hooks_.applet->count();
     for (uint32_t i = 0; i < count; ++i) {
         KernelAppletStatus st{};
         if (!hooks_.applet->info(i, &st)) continue;
-        const int n = std::snprintf(buf + len, sizeof buf - len, "%s%s=%s",
-                                    len > 0 ? "," : "", st.name, state_str(st.state));
-        if (n <= 0 || len + static_cast<size_t>(n) >= sizeof buf - 2) break;
-        len += static_cast<size_t>(n);
+        if (!first) t.add(",");
+        first = false;
+        t.add(st.name).add("=").add(state_str(st.state));
     }
-    char out[272];
-    std::snprintf(out, sizeof out, "!OK %s\n", buf);
-    reply(out);
+    t.add("\n");
+    reply(t.c_str());
 }
 
 void UartLoader::cmd_start(char* args) noexcept
@@ -434,6 +458,24 @@ void UartLoader::cmd_stop(char* args) noexcept
         return;
     }
     reply("!OK\n");
+}
+
+void UartLoader::cmd_boot(char* args) noexcept
+{
+    if (!hooks_.boot) {
+        reply_err("boot control unavailable");
+        return;
+    }
+    const char* arg = next_tok(args);
+    char out[96] = "";
+    if (!hooks_.boot(arg ? arg : "", out, sizeof out, hooks_.ctx)) {
+        reply_err(out[0] ? out : "boot command failed");
+        return;
+    }
+    char line[128];
+    applet_util::Text t(line, sizeof line);
+    t.add("!OK ").add(out).add("\n");
+    reply(t.c_str());
 }
 
 } // namespace kernel

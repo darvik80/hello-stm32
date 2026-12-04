@@ -3,10 +3,11 @@
 
 /**
  * @file uart_loader.h
- * @brief Line-based UART bootstrap & recovery loader (zero baked-in network applets).
+ * @brief Line-based operator loader. Lives in the uart applet (src-applet/uart), not in
+ *        the kernel: the kernel only provides the console bytes (KernelConsoleApi).
  *
- * Runs over the console UART (USART2, 115200 8N1). Lines starting with '!' are handled
- * as commands; any other input is ignored so stray terminal bytes never interfere.
+ * Runs over the console (USART2, 115200 8N1, and the SWD bridge). Lines starting with '!'
+ * are handled as commands; any other input is ignored so stray terminal bytes never interfere.
  *
  * Commands:
  *   !PING                                   -> !OK PONG
@@ -19,6 +20,7 @@
  *   !APPS                                   -> !OK <name=state,...>
  *   !START <name>                           -> !OK
  *   !STOP <name>                            -> !OK
+ *   !BOOT [normal|safe]                     -> !OK <mode status>
  *   !REBOOT                                 -> !OK
  *
  * Errors always reply "!ERR <reason>\n".
@@ -42,6 +44,8 @@ public:
         void (*tx)(const char* data, size_t len, void* ctx) = nullptr;
         void (*set_quiet)(bool quiet, void* ctx)            = nullptr; ///< Mute console logs during PUT.
         void (*reboot)(void* ctx)                           = nullptr;
+        /// Boot-mode control for !BOOT. Writes a reply into @p out; false = error.
+        bool (*boot)(const char* arg, char* out, size_t cap, void* ctx) = nullptr;
         const KernelFsApi*     fs     = nullptr;
         const KernelAppletApi* applet = nullptr;
         void*                  ctx    = nullptr;
@@ -72,6 +76,7 @@ private:
     void cmd_apps() noexcept;
     void cmd_start(char* args) noexcept;
     void cmd_stop(char* args) noexcept;
+    void cmd_boot(char* args) noexcept;
 
     void reply(const char* text) noexcept;
     void reply_err(const char* reason) noexcept;

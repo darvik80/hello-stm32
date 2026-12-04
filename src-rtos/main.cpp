@@ -1,20 +1,21 @@
 //******************************************************************************
 //*
-//*     scmRTOS microkernel for STM32F407VET6 (ABI 4).
+//*     kernel::rtos microkernel for STM32F407VET6 (ABI 4).
 //*
-//*     Two cooperating processes — zero application protocols in firmware:
+//*     Two cooperating threads — zero application protocols in firmware:
 //*
-//*       pr0  TProcEsp   - EspAtNetDriver: sole owner of USART3 (DMA RX).
-//*                         Multiplexes up to 5 TCP/UDP sockets to NetMux.
-//*       pr1  TProcApp   - cooperative EventLoop + UartLoader (USART2 & SWD) +
-//*                         ModuleLoader hosting all dynamic applets from flash
-//*                         (http, site, store, coap, mqtt, iot, ...), plus
-//*                         500 ms PD12 heartbeat and IWDG watchdog kick.
+//*       prio 0  esp-driver - EspAtNetDriver: sole owner of USART3 (DMA RX).
+//*                            Multiplexes up to 5 TCP/UDP sockets to NetMux.
+//*       prio 1  app-loop   - cooperative EventLoop + ModuleLoader hosting all dynamic
+//*                            applets from flash (uart, http, site, store, coap, mqtt,
+//*                            iot, ...), plus 500 ms PD12 heartbeat and IWDG kick.
+//*                            Boot-loop breaker (safe mode) is decided at reset.
 //*
 //******************************************************************************
 
 #include <cstdint>
 #include <cstdio>
+#include <malloc.h>
 
 #include "stm32f4xx.h"   // __WFI, NVIC_SystemReset
 #include "board/board.h"
@@ -25,6 +26,8 @@
 #include "esp-at/esp_at_net_driver.h"
 #include "esp-at/esp_uart.h"
 #include "iot/iot_config.h"
+#include "kernel/boot_guard.h"
+#include "kernel/boot_policy.h"
 #include "kernel/kernel_runtime.h"
 #include "kernel/rtos.h"
 #include "log.h"
@@ -33,12 +36,15 @@
 #include "storage/flash_fs.h"
 #include "storage/sd_card.h"
 #include "storage/w25q16.h"
+#include "tls/mbedtls_port.h"
 
 extern "C" {
 extern char _sidata;
 extern char _sdata;
 extern char _edata;
 extern char _estack;
+extern char _sccmram;
+extern char _eccmram;
 }
 
 //------------------------------------------------------------------------------
@@ -85,6 +91,7 @@ void iwdg_kick() noexcept
 }
 
 constexpr uint32_t  kTotalSramBytes  = 128u * 1024u;
+constexpr uint32_t  kTotalCcmBytes   = 64u * 1024u;
 constexpr uintptr_t kFlashOrigin     = 0x08000000u;
 constexpr uint32_t  kFlashTotalBytes = 512u * 1024u;
 
@@ -126,7 +133,9 @@ uint32_t process_stack_unused_bytes() noexcept
 uint32_t measure_free_ram_bytes() noexcept
 {
     const uintptr_t msp = static_cast<uintptr_t>(__get_MSP());
-    return static_cast<uint32_t>(msp - heap_break_addr()) + process_stack_unused_bytes();
+    const struct mallinfo mi = mallinfo();
+    const uint32_t heap_free = (mi.fordblks > 0) ? static_cast<uint32_t>(mi.fordblks) : 0u;
+    return static_cast<uint32_t>(msp - heap_break_addr()) + heap_free + process_stack_unused_bytes();
 }
 
 uint32_t measure_min_free_ram_bytes() noexcept
@@ -271,12 +280,13 @@ int main()
         (rcc_csr & RCC_CSR_PORRSTF) ? "POR" :
         (rcc_csr & RCC_CSR_PADRSTF) ? "PIN" : "OTHER";
 
-    LOG_INFO("app", "scmRTOS microkernel (ABI %u) on STM32F407VET6 @ 168 MHz (reset=%s)",
+    LOG_INFO("app", "kernel::rtos microkernel (ABI %u) on STM32F407VET6 @ 168 MHz (reset=%s)",
              static_cast<unsigned>(KERNEL_ABI), reset_reason);
     if (rcc_csr & RCC_CSR_WDGRSTF) {
         LOG_WARN("app", "recovered from hardware watchdog (IWDG) reset");
     }
-    LOG_INFO("app", "pr0=esp-net, pr1=app-loop (2 procs, zero built-in applets)");
+    kernel::boot_guard::begin();  // before autostart: decides normal vs safe mode
+    LOG_INFO("app", "prio0=esp-driver, prio1=app-loop (2 threads, zero built-in applets)");
     LOG_INFO("app", "USART3 rx: %s",
              g_esp_uart.strategy() == EspUart::RxStrategy::Dma
                  ? "DMA (burst-end interrupt)" : "byte interrupt");
@@ -302,6 +312,12 @@ int main()
         out->flash_used_bytes   = measure_flash_used_bytes();
         out->flash_total_bytes  = kFlashTotalBytes;
     };
+    kcb.ccm_metrics = [](KernelCcmMetrics* out) {
+        out->ccm_used_bytes    = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(&_eccmram) - reinterpret_cast<uintptr_t>(&_sccmram));
+        out->ccm_total_bytes   = kTotalCcmBytes;
+        out->crypto_pool_bytes = cogitor::tls::tls_pool_total_bytes();
+    };
     kcb.wifi_ssid    = []() -> const char* { return kSecrets.wifi_ssid; };
     kcb.wifi_pass    = []() -> const char* { return kSecrets.wifi_pass; };
     kcb.upload_token = []() -> const char* {
@@ -312,17 +328,9 @@ int main()
 #endif
     };
     kcb.iot_host    = []() -> const char* { return kSecrets.iot_host; };
-    kcb.iot_port    = []() -> uint16_t {
-        return (IOT_TRANSPORT == IOT_TRANSPORT_COAP)
-                   ? static_cast<uint16_t>(IOT_COAP_PORT_VALUE)
-                   : static_cast<uint16_t>(IOT_PORT_VALUE);
-    };
     kcb.iot_product = []() -> const char* { return kSecrets.iot_product; };
     kcb.iot_device  = []() -> const char* { return kSecrets.iot_device; };
     kcb.iot_token   = []() -> const char* { return kSecrets.iot_token; };
-    kcb.iot_transport = []() -> KernelIotTransport {
-        return (IOT_TRANSPORT == IOT_TRANSPORT_COAP) ? KERNEL_IOT_COAP : KERNEL_IOT_MQTT;
-    };
     kcb.iot_dtls  = []() -> int { return IOT_COAP_DTLS_VALUE ? 1 : 0; };
     kcb.web_led   = &g_led_web;
     kcb.app_wake  = &app_event;
@@ -360,10 +368,13 @@ int main()
             [](void*) { g_led_heartbeat.set(!g_led_heartbeat.on()); },
             nullptr);
         kernel::load_autostart();
+        kernel::event_loop().timer_add(
+            kernel::boot_policy::kHealthyMs, false,
+            [](void*) { kernel::boot_guard::mark_healthy(); },
+            nullptr);
 
         for (;;) {
             iwdg_kick();
-            kernel::poll_uart_loader();
             g_esp_net.drain_events(kernel::net_mux());
             const uint32_t wait_ms = kernel::event_loop().step();
             if (wait_ms > 0) {

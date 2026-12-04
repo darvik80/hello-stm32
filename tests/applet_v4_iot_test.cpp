@@ -76,7 +76,6 @@ struct IotTestHost {
 
     uint32_t             now = 1000;
     int                  led = 0;
-    KernelIotTransport   transport = KERNEL_IOT_COAP;
     int                  dtls = 0;
     kernel::EventLoop    loop;
     MockNetDriver        drv;
@@ -139,11 +138,9 @@ struct IotTestHost {
         hw_api.led_set = [](uint8_t, int on) { active->led = on ? 1 : 0; };
 
         cfg_api.iot_host      = []() { return "iot.test.local"; };
-        cfg_api.iot_port      = []() -> uint16_t { return active->transport == KERNEL_IOT_COAP ? 5683 : 1883; };
         cfg_api.iot_product   = []() { return "Main"; };
         cfg_api.iot_device    = []() { return "stm32"; };
         cfg_api.iot_token     = []() { return "tok_secret"; };
-        cfg_api.iot_transport = []() { return active->transport; };
         cfg_api.iot_dtls      = []() { return active->dtls; };
 
         kernel::NetMux::bind_api(&mux, net_api);
@@ -378,10 +375,11 @@ TEST_CASE("mqtt.app CONNECT -> CONNACK -> SUBSCRIBE/PUBLISH & incoming QoS 1 PUB
 
 TEST_CASE("iot.app over coap.app: full connect, telemetry, RPC (led + app), and NTP") {
     IotTestHost h;
-    h.transport = KERNEL_IOT_COAP;
-    h.dtls      = 0;
+    h.dtls = 0;
 
+    // coap.app running -> iot.app attaches to it.
     char err[64] = {};
+    REQUIRE(h.loader.load("coap", err, sizeof err));
     REQUIRE(h.loader.load("iot", err, sizeof err));
     CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
     CHECK(h.loader.state("iot") == KERNEL_APP_RUNNING);
@@ -449,10 +447,12 @@ TEST_CASE("iot.app over coap.app: full connect, telemetry, RPC (led + app), and 
 
 TEST_CASE("iot.app over mqtt.app: connects, subscribes, and serves led RPC") {
     IotTestHost h;
-    h.transport = KERNEL_IOT_MQTT;
 
+    // Only mqtt.app running -> iot.app attaches to it.
     char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
     REQUIRE(h.loader.load("iot", err, sizeof err));
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
     CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
 
     h.advance_ms(60);
@@ -464,17 +464,138 @@ TEST_CASE("iot.app over mqtt.app: connects, subscribes, and serves led RPC") {
     h.mux.on_driver_recv(h.drv.last_open_id, connack, sizeof connack);
     CHECK(h.drv.sent.size() >= 5);
 
-    // Inject MQTT RPC on r/cmd/55 -> led on!
+    // Inject MQTT RPC on v1/me/r/req -> led on!
     uint8_t pub[128];
     MqttPublishHead ph{};
-    ph.topic = "r/cmd/55";
+    ph.topic = "v1/me/r/req";
     ph.qos   = Mqtt5Qos::AtMostOnce;
-    const char* body = "{\"method\":\"led\",\"params\":{\"on\":true}}";
+    const char* body = "{\"id\":\"55\",\"method\":\"led\",\"params\":{\"on\":true}}";
     const size_t blen = std::strlen(body);
     const size_t hlen = MqttCodec::publish_head(pub, sizeof pub, ph, blen);
     std::memcpy(pub + hlen, body, blen);
     h.mux.on_driver_recv(h.drv.last_open_id, pub, static_cast<uint32_t>(hlen + blen));
     CHECK(h.led == 1);
+}
+
+// Transport is chosen at run time: whichever transport applet runs, iot.app uses it.
+
+TEST_CASE("iot.app with no transport running starts coap.app") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_STOPPED);
+}
+
+TEST_CASE("when both transports run, iot.app prefers coap.app") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    REQUIRE(!h.drv.sent.empty());
+    CHECK(h.drv.last_proto == KERNEL_PROTO_UDP);
+}
+
+TEST_CASE("stopping coap.app switches iot.app to mqtt.app") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    REQUIRE(h.drv.last_proto == KERNEL_PROTO_UDP);
+
+    REQUIRE(h.loader.unload("coap", err, sizeof err));
+    h.advance_ms(60);
+
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
+    REQUIRE(!h.drv.sent.empty());
+    CHECK((h.drv.sent.back().data[0] >> 4) == static_cast<uint8_t>(MqttPacketType::Connect));
+}
+
+TEST_CASE("stopping mqtt.app switches iot.app to coap.app") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    REQUIRE(h.drv.last_proto == KERNEL_PROTO_TCP);
+
+    REQUIRE(h.loader.unload("mqtt", err, sizeof err));
+    h.advance_ms(60);
+
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_STOPPED);
+    CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
+    CHECK(h.drv.last_proto == KERNEL_PROTO_UDP);
+    REQUIRE(!h.drv.sent.empty());
+    // CoAP version bits (01) in the first byte of the newest datagram.
+    CHECK((h.drv.sent.back().data[0] >> 6) == 1);
+}
+
+TEST_CASE("restarting iot.app picks the transport that is running") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+
+    // coap stopped while iot runs: iot moves to mqtt.
+    REQUIRE(h.loader.unload("coap", err, sizeof err));
+    h.advance_ms(60);
+    REQUIRE(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+
+    // Restart iot: coap is still stopped, so mqtt is the one picked.
+    REQUIRE(h.loader.unload("iot", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
+}
+
+TEST_CASE("stop of the attached transport sent over itself is deferred, then switches") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+
+    // Acknowledge the startup requests and find the /v1/r/cmd observe token.
+    uint8_t rpc_tok[4]{};
+    bool got_tok = false;
+    for (size_t i = 0; i < h.drv.sent.size(); ++i) {
+        CoapMessage m{};
+        if (CoapCodec::decode(h.drv.sent[i].data.data(), h.drv.sent[i].data.size(), m) != CoapStatus::Ok) continue;
+        if (m.type != CoapType::Confirmable) continue;
+        std::string raw(reinterpret_cast<const char*>(h.drv.sent[i].data.data()), h.drv.sent[i].data.size());
+        if (m.has_observe && m.observe == 0 && raw.find("cmd") != std::string::npos && m.token_len == 4) {
+            std::memcpy(rpc_tok, m.token, 4);
+            got_tok = true;
+        }
+        auto ack = make_coap_pkt(CoapType::Acknowledgement, CoapCode::Changed,
+                                 m.message_id, m.token, m.token_len,
+                                 m.has_observe ? 0 : -1, "");
+        h.mux.on_driver_recv(h.drv.last_open_id, ack.data(), static_cast<uint32_t>(ack.size()));
+    }
+    REQUIRE(got_tok);
+
+    // RPC over coap: stop coap itself.
+    const std::string rpc = "{\"id\":\"90\",\"method\":\"app\",\"params\":{\"action\":\"stop\",\"name\":\"coap\"}}";
+    auto notif = make_coap_pkt(CoapType::Confirmable, CoapCode::Content,
+                               0x2222u, rpc_tok, 4, 1, rpc);
+    h.mux.on_driver_recv(h.drv.last_open_id, notif.data(), static_cast<uint32_t>(notif.size()));
+
+    // Not unloaded inside the callback that came through coap.
+    CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
+
+    h.advance_ms(500);   // deferred stop fires here
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
+    h.advance_ms(60);    // switch timer (50 ms) armed by the APP_CHG handler
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
 }
 
 } // TEST_SUITE

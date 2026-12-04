@@ -1,64 +1,149 @@
-# hello_rtos — микроядро и динамические апплеты (ABI 4) на STM32F407VET6
+# hello_rtos — микроядро и загружаемые апплеты (ABI 4) на STM32F407VET6
 
-Прошивка для платы **DevEBox STM32F4XX M** (STM32F407VET6, Cortex-M4F, 168 МГц, 512 КБ Flash, 128 КБ SRAM + 64 КБ CCMRAM) со встроенным вытесняющим планировщиком **`kernel::rtos`**.
+Прошивка для платы **DevEBox STM32F4XX M** (STM32F407VET6, Cortex-M4F, 168 МГц, 512 КБ Flash, 128 КБ SRAM + 64 КБ CCMRAM) с вытесняющим планировщиком **`kernel::rtos`**.
 
-Главная идея проекта — **чистое микроядро + загружаемые DLL-апплеты (ABI 4)**. В прошивке нет ни HTTP, ни CoAP, ни MQTT, ни логики IoT-платформы, ни встроенных приложений: всё это хранится на внешней SPI-флеш в `/flash/apps/*.app` и подгружается в RAM по требованию. Апплеты можно обновлять, запускать и останавливать на лету без перепрошивки и перезагрузки MCU.
+Ядро содержит только железо, планировщик, файловые системы, криптографию, сеть и загрузчик модулей. Всё остальное — HTTP, CoAP, MQTT, IoT-клиент, веб-сайт и даже консоль оператора (`uart.app`) — лежит во внешней SPI-флеш в `/flash/apps/*.app` и загружается в RAM по требованию. Апплеты ставятся, запускаются, останавливаются и обновляются без перепрошивки.
 
-> Живой мониторинг работающей платы: [iot.cogitor.dev](https://iot.cogitor.dev) (логин `cogitor`, пароль `demodemo`).
+> Живой мониторинг платы: [iot.cogitor.dev](https://iot.cogitor.dev) (логин `cogitor`, пароль `demodemo`).
 
-![Дашборд мониторинга STM32F407 · CPU & Memory](docs/iot-monitoring-dashboard.png)
+![Дашборд мониторинга STM32F407 · CPU, Memory & Storage](docs/iot-monitoring-dashboard.png)
 
 ---
 
-## Общая архитектура
+## Архитектура
 
 ![Архитектура микроядра hello_rtos и апплетов ABI 4](docs/architecture.svg)
 
-Система разделена на два уровня с версионированной границей **`KernelApi` (ABI 4)**:
+Два уровня с версионированной границей **`KernelApi` (ABI 4)**:
 
-1. **Микроядро (`src-rtos/`)** владеет железом, вытесняющим планировщиком `kernel::rtos`, LittleFS, mbedTLS, сетевым мультиплексором и загрузчиком модулей.
-2. **Апплеты (`src-applet/`)** — переносимые бинарные модули без libc (`-nostdlib`, ETL вместо STL), общающиеся с ядром через `KernelApi`, а друг с другом — через экспортируемые C-интерфейсы (`get_function`).
+1. **Микроядро (`src-rtos/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
+2. **Апплеты (`src-applet/`)** — переносимые бинарные модули без libc (`-nostdlib`, ETL вместо STL). С ядром они говорят через `KernelApi`, между собой — через экспортируемые интерфейсы (`get_function`).
 
 ---
 
 ## Микроядро (`src-rtos/kernel/`)
 
-Ядро работает на собственном компактном планировщике **`kernel::rtos`** (`rtos.{h,cpp}` + `rtos_port_cm4f.S`: Cortex-M4F `PendSV` с lazy FPU, O(1) приоритетный битмап до 8 потоков, `Event`, `Mutex`, `sleep_ms`, `stack_unused_bytes`, `cpu_permille`).
-
 | Приоритет | Поток | Стек | Роль |
 | --- | --- | ---: | --- |
 | `0` | `esp-driver` | 2048 Б | Единственный владелец USART3 (DMA RX): `EspAtNetDriver`, разбор `+IPD`, склейка UDP |
-| `1` | `app-loop` | 5120 Б | Кооперативный `EventLoop`, `NetMux`, `ModuleLoader`, `UartLoader` (USART2 + SWD), все апплеты, heartbeat PD12 (500 мс) и аппаратный `IWDG` (8 с) |
+| `1` | `app-loop` | 5120 Б | Кооперативный `EventLoop`, `NetMux`, `ModuleLoader`, все апплеты, heartbeat PD12 (500 мс), аппаратный `IWDG` (≈8 с) |
 
-### Подсистемы ядра
+### Подсистемы
 
-* **`EventLoop`** — одноразовые/периодические таймеры, `post()`-колбэки и шина событий (`KERNEL_EVT_NET_UP`, `KERNEL_EVT_NET_DOWN`).
-* **`NetMux` + `EspAtNetDriver`** — мультиплексор до 5 TCP/UDP-сокетов поверх ESP32-C3 (ESP-AT, 460800 бод, DMA), сборка UDP-датаграмм >256 Б и эфемерные локальные UDP-порты.
-* **`KernelCrypto`** — mbedTLS 3.6.8 (пул 20 КБ и сессия в CCMRAM): аппаратный RNG STM32F407, SHA-256, HMAC, AES-128-CCM и `tls_wrap()` поверх `KernelSocket` для **DTLS 1.2 PSK** и **TLS 1.2 PSK**.
-* **`ModuleLoader`** — загрузка `.app` с флеша, проверка CRC-32, релокация `R_ARM_ABS32`, авторазрешение зависимостей, подсчёт ссылок (`refcount`), `get_function()` и `apps/autostart.txt`.
-* **`UartLoader`** — загрузка файлов и управление апплетами (`!PING`, `!LS`, `!PUT`, `!RM`, `!START`, `!STOP`, `!APPS`, `!REBOOT`) по **USART2** и по **SWD RTT-мосту** через OpenOCD без остановки CPU.
+* **`rtos`** — `rtos.{h,cpp}` + `rtos_port_cm4f.S`: `PendSV` с ленивым сохранением FPU, приоритетный битмап до 8 потоков, `Event`, `Mutex`, `sleep_ms`, `stack_unused_bytes`, `cpu_permille`.
+* **`EventLoop`** — одноразовые и периодические таймеры, `post()`-колбэки, шина событий (`KERNEL_EVT_NET_UP`, `KERNEL_EVT_NET_DOWN`, `KERNEL_EVT_APP_CHG`).
+* **`NetMux` + `EspAtNetDriver`** — до 5 TCP/UDP-сокетов поверх ESP32-C3 (ESP-AT, 460800 бод, DMA), сборка UDP-датаграмм до 1152 Б.
+* **`KernelCrypto`** — mbedTLS 3.6.8 (пул 20 КБ в CCMRAM), аппаратный RNG, SHA-256, HMAC, AES-128-CCM, `tls_wrap()` для **DTLS 1.2 PSK** и **TLS 1.2 PSK**.
+* **`ModuleLoader`** — загрузка `.app` с флеша, CRC-32, релокация `R_ARM_ABS32`, разрешение зависимостей, подсчёт ссылок, `get_function()`, список автозапуска `apps/autostart.txt`. Выгрузка при ненулевом счётчике ссылок отклоняется. После смены состояния апплета шина событий получает `KERNEL_EVT_APP_CHG` с его именем.
+* **`boot_guard`** — счётчик неудачных загрузок и безопасный режим (см. ниже).
+* **Консоль** — ядро отдаёт байты USART2 и SWD-моста через `KernelConsoleApi`. Протокол разбирает `uart.app`.
 
 ### Контракт `KernelApi` (ABI 4, `src-rtos/kernel/kernel_api.h`)
 
-| Подсистема | Что предоставляет апплетам |
+| Таблица | Что предоставляет апплетам |
 | --- | --- |
-| `sys` | `now_ms`, `uptime_s`, `reboot`, `alloc`/`free`, `metrics` (CPU, RAM, Flash) |
+| `sys` | `now_ms`, `uptime_s`, `reboot`, `alloc`/`free`, `metrics` (CPU, RAM, Flash), `ccm_metrics` (CCMRAM, пул mbedTLS) |
 | `loop` | `timer_add`, `timer_cancel`, `post`, `on_event`, `off_event` |
 | `log` | `write`, `level`, `set_level`, `set_sink` (перехват логов в облако) |
 | `hw` | `led_get`, `led_set`, `board_info` |
-| `config` | `wifi_ssid/pass`, `upload_token`, `iot_host/port/product/device/token/transport/dtls` |
-| `fs` | LittleFS на `/flash` и `/fs`: `stat`, `list_dir`, `remove`, потоковые `read`/`write`, `format` |
+| `config` | `wifi_ssid/pass`, `upload_token`, `iot_host/product/device/token`, `iot_dtls`. Слоты `iot_port` и `iot_transport` зарезервированы и равны `NULL` (см. [Транспорт IoT](#транспорт-iot-выбор-во-время-работы)) |
+| `fs` | LittleFS на `/flash` и `/fs`: `stat`, `list_dir`, `remove`, потоковые `read`/`write`, `format`, `usage` |
 | `net` | `is_up`, `ip`, `listen`, `connect`, `send`, `close`, `close_listener` |
 | `crypto` | `random`, `sha256`, `hmac_sha256`, `aes_ccm_*`, `tls_wrap/send/close` |
 | `applet` | `load`, `unload`, `state`, `get_function`, `count`, `info` |
+| `console` | `write`, `read` (USART2, затем SWD-мост), `set_mute` (глушит логи на консоли), `boot_command` (`!BOOT`) |
+
+Новые таблицы и поля добавляются только в конец структур, поэтому уже собранные апплеты остаются совместимыми. Апплет, собранный под ABI 4 с таблицей `console`, нельзя загружать на ядро, где её нет: `console` в старой таблице лежит за пределами структуры.
 
 ---
 
-## Как устроены и работают апплеты
+## Консоль оператора: `uart.app`
+
+Протокол строк (`!PING`, `!LS`, `!PUT`, …) вынесен из ядра в апплет **`uart`**. Он опрашивает буферы приёма каждые 10 мс и передаёт байты в `UartLoader`. Оба канала (USART2 и SWD-мост) обслуживает один и тот же разбор.
+
+```mermaid
+sequenceDiagram
+    participant PC as tools/uart_upload.py
+    participant Bridge as USART2 / SWD-мост
+    participant Kernel as KernelConsoleApi
+    participant Uart as uart.app (10 мс)
+    participant Loader as UartLoader
+
+    PC->>Bridge: !PING\n
+    Uart->>Kernel: read(buf, 64)
+    Kernel-->>Uart: байты (USART2, затем SWD)
+    Uart->>Loader: feed(buf)
+    Loader->>Kernel: write("!OK PONG\n")
+    Kernel-->>PC: ответ
+```
+
+| Команда | Действие |
+| --- | --- |
+| `!PING` | Проверка связи (`!OK PONG`) |
+| `!LS <flash\|sd> [dir]` | Список файлов |
+| `!PUT <flash\|sd> <path> <size> <crc32>` | Начать запись файла (ответ `!OK READY`) |
+| `!D <seq> <crc32> <base64>` | Кусок файла с проверкой CRC-32 и порядковым номером |
+| `!END` | Завершить запись: проверка размера и CRC файла (`!OK STORED <n>`) |
+| `!ABORT` | Прервать запись и закрыть файл |
+| `!RM <flash\|sd> <path>` | Удаление файла |
+| `!APPS`, `!START <name>`, `!STOP <name>` | Состояние, запуск и остановка апплетов |
+| `!BOOT [normal\|safe]` | Статус загрузчика или выбор режима на следующий сброс |
+| `!REBOOT` | Перезагрузка через 100 мс |
+
+Ограничения:
+* `!STOP uart` отклоняется: апплет не выгружает себя из собственного таймера. Для перезапуска — `!REBOOT`.
+* Если `uart.app` выгружается во время передачи файла, он сам обрабатывает `!ABORT`, чтобы не оставить открытый недописанный файл.
+* **USART2 RX на текущей плате не отвечает** (проверить разводку PA3, см. ниже). Рабочий канал — SWD-мост.
+
+---
+
+## Загрузка и безопасный режим
+
+Если плата уходит в перезагрузки (апплет падает при старте, зависает `app-loop`, срабатывает `IWDG`), она не должна застрять в цикле. Счётчик неудачных загрузок хранится в **backup SRAM** (`0x40024000`, 4 КБ). Он переживает программный сброс и сброс `IWDG`, но обнуляется при пропадании `VDD`.
+
+| Событие | Результат |
+| --- | --- |
+| `app-loop` проработал **60 с** | Счётчик обнуляется |
+| **3 нездоровые загрузки подряд** | Следующая загрузка — безопасный режим |
+| Безопасный режим | Грузятся только `uart`, `http`, `store` (`store` тянет `http`). `iot`, `site`, `coap`, `mqtt` не стартуют. `apps/autostart.txt` **не перезаписывается** |
+| Выход | `!BOOT normal` и перезагрузка. Режим липкий: сам он не выключается, чтобы сломанный апплет не давал цикл «3 падения → 1 удачная загрузка» |
+
+Если `autostart.txt` отсутствует, ядро грузит список по умолчанию: `uart`, `http`, `store`, `site`, `iot`.
+
+```mermaid
+sequenceDiagram
+    participant MCU as Сброс
+    participant Guard as boot_guard (backup SRAM)
+    participant Loader as ModuleLoader
+    participant App as app-loop
+
+    MCU->>Guard: begin(): unhealthy += 1
+    alt unhealthy ≤ 3
+        Guard->>Loader: autostart.txt (uart, http, store, site, iot, …)
+    else 4-я нездоровая загрузка подряд
+        Guard->>Loader: безопасный режим: uart, http, store
+    end
+    App->>Guard: 60 с аптайма → mark_healthy() (unhealthy = 0)
+```
+
+**Что ловится:** перезагрузки, зависания `app-loop` (сброс `IWDG`), падения, уходящие в бесконечный цикл (в том числе `HardFault`, обработчик которого зависает).
+**Что не ловится:** плата работает, но не отвечает по сети. Такое состояние диагностируется по консоли: `!APPS`, `!BOOT`.
+
+**Защита от падения `uart.app`:** перед загрузкой `uart.app` ядро выставляет флаг `uart_loading` в backup SRAM и снимает его сразу после возврата из `init`. Если `uart.app` падает при инициализации, на следующей загрузке ядро видит оставшийся флаг, сбрасывает его и пропускает `uart` на один запуск — `http` и `store` поднимаются, и исправленный `uart.app` можно залить по сети.
+
+```bash
+python tools/uart_upload.py COM3 boot            # статус: running, sticky, unhealthy
+python tools/uart_upload.py COM3 boot normal     # выйти из безопасного режима при следующем сбросе
+python tools/uart_upload.py COM3 reboot
+```
+
+---
+
+## Апплеты
 
 ### Формат `.app` и метаданные
 
-Апплет собирается `tools/build_applet.py` с базовым адресом `0` (`-mword-relocations`, `--emit-relocs`, `-nostdlib`, `-Os`). Рядом с бинарником генерируется минифицированный манифест `<name>.json` (описание, версия, зависимости, `properties` для UI — хранится на флеше и занимает **0 Б в SRAM**).
+Апплет собирается `tools/build_applet.py` с базовым адресом `0` (`-mword-relocations`, `--emit-relocs`, `-nostdlib`, `-Os`). Рядом создаётся манифест `<name>.json` (описание, версия, зависимости, `properties` для UI). Манифест лежит на флеше и не занимает SRAM.
 
 ```text
 +-----------------------+------------------------+----------------------------+---------+
@@ -67,6 +152,8 @@
 | entry_offset, crc     |                        |                            |         |
 +-----------------------+------------------------+----------------------------+---------+
 ```
+
+Исходники апплетов: `src-applet/<name>/<name>_applet.cpp`. Общий код из `src-rtos` подключается через `EXTRA_SOURCES` в `tools/build_applet.py`.
 
 ### Жизненный цикл и связывание модулей
 
@@ -96,16 +183,63 @@ sequenceDiagram
 
 | Апплет | `.app` | Экспорт | Зависимости | Назначение |
 | --- | ---: | --- | --- | --- |
-| `http.app` | 7.1 КБ | `http.v1` | — | HTTP/1.1-сервер, маршрутизация, `/api/status`, `/api/led/*`, `/ip`, plain 404 |
-| `site.app` | 4.3 КБ | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная) |
+| `uart.app` | 5.0 КБ | — | — | Консоль оператора: протокол `!…` по USART2 и SWD-мосту, файлы, апплеты, `!BOOT`, `!REBOOT` |
+| `http.app` | 7.1 КБ | `http.v1` | — | HTTP/1.1-сервер, маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404 |
 | `store.app` | 2.7 КБ | — | `http` | Потоковая запись `PUT /flash/<path>`, `PUT /fs/<path>` (`X-Upload-Token`), форматирование |
+| `site.app` | 4.3 КБ | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная) |
 | `coap.app` | 10.8 КБ | `coap.v1` | — | RFC 7252 CoAP + Observe + Block1/Block2, UDP или DTLS 1.2 PSK |
-| `mqtt.app` | 7.4 КБ | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS |
-| `iot.app` | 14.8 КБ | — | `coap` / `mqtt` | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
+| `mqtt.app` | 8.1 КБ | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS |
+| `iot.app` | 16.5 КБ | — | `coap` или `mqtt` (выбирается во время работы) | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
 
-### Интеграция с IoT Platform
+---
 
-`iot.app` публикует read-only атрибут **`features: ["applets"]`** и поддерживает RPC **`applet`** (`list | info | start | stop | restart | remove`) и **`applet-config`**. Подробная спецификация для фронтенда и бэкенда платформы — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md).
+## Транспорт IoT: выбор во время работы
+
+`iot.app` не содержит собственного сетевого кода. Он работает через `coap.v1` или `mqtt.v1`, то есть через API того транспортного апплета, который **запущен прямо сейчас**. Транспорт не выбирается при сборке: ни переменная CMake, ни макрос не задают его.
+
+**Правило выбора** (при старте `iot` и при каждом его перезапуске):
+
+| Что запущено | Транспорт |
+| --- | --- |
+| Только `coap` | CoAP |
+| Только `mqtt` | MQTT |
+| Оба | CoAP (предпочтительный) |
+| Ни одного | CoAP: `iot` сам загружает `coap.app` |
+
+**Переключение во время работы:**
+
+| Событие | Реакция `iot.app` |
+| --- | --- |
+| Остановка активного транспорта | Отключение от него, через 50 мс подключение через второй транспорт (загружается, если не запущен) |
+| Остановка неактивного транспорта | Ничего |
+| Запуск второго транспорта | Ничего: текущий транспорт работает до следующего перезапуска `iot` |
+| Перезапуск `iot` | Транспорт выбирается заново по правилу выше |
+| `app stop` / `app restart` активного транспорта через RPC по нему же | Ответ `scheduled` сразу, выгрузка через 400 мс из цикла событий |
+
+Последний случай нужен потому, что RPC приходит по тому же транспорту, который выгружается. Выгрузка прямо из обработчика освободила бы код, который сейчас выполняется.
+
+```mermaid
+sequenceDiagram
+    participant P as IoT Platform
+    participant I as iot.app
+    participant C as coap.app
+    participant M as mqtt.app
+
+    P->>I: RPC app {action: stop, name: coap} (по CoAP)
+    I-->>P: ответ «scheduled»
+    Note over I: таймер 400 мс
+    I->>C: unload()
+    C-->>I: KERNEL_EVT_APP_CHG(coap): сброс указателей, без вызовов
+    Note over I: таймер 50 мс
+    I->>M: load() (запущен или загрузится)
+    I->>P: CONNECT (MQTT, TCP 1883)
+```
+
+**Порты.** MQTT всегда на `1883`. CoAP на `5684` (DTLS 1.2 PSK) или `5683` (plain UDP). Выбор между ними задаёт сборочный флаг `IOT_COAP_DTLS` (CMake, по умолчанию `1`). Он передаётся ядру как `config.iot_dtls` и не зависит от того, какой транспорт запущен.
+
+**Интеграция с IoT Platform.** `iot.app` публикует read-only атрибут **`features: ["applets"]`** и поддерживает RPC **`applet`** (`list | info | start | stop | restart | remove`) и **`applet-config`**. Спецификация для фронтенда и бэкенда платформы — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md).
+
+![Управление апплетами устройства STM32F407 в Cogitor IoT](docs/iot-device-applets.png)
 
 ---
 
@@ -113,12 +247,13 @@ sequenceDiagram
 
 ### Карта памяти STM32F407VET6 (`ld/STM32F407VE.ld`)
 
-| Область | Адрес | Размер | Занято | Содержимое |
-| --- | --- | ---: | ---: | --- |
-| **Flash (код ядра)** | `0x08000000` | 384 КБ | **105.5 КБ (26.8%)** | Микроядро `hello_rtos`: драйверы, `kernel::rtos`, LittleFS, mbedTLS, `KernelRuntime` |
-| **Flash (сектор 7)** | `0x08060000` | 128 КБ | 4 КБ | `DeviceSecrets` + `FlashConfig` (CRC-32): Wi-Fi, IoT-креды, настройки |
-| **Main SRAM (DMA)** | `0x20000000` | 128 КБ | **78 КБ (60.9%)** | Куча апплетов (64 КБ), стеки `app` (5 КБ) + `esp` (2 КБ), DMA UART (2 КБ), SWD-мост (1 КБ) |
-| **CCMRAM (non-DMA)** | `0x10000000` | 64 КБ | **40.9 КБ (62.4%)** | Пул mbedTLS (20 КБ), `g_esp_net` (8 КБ), LittleFS (2 × 3.1 КБ), `KernelTlsSession` (3 КБ), `ModuleLoader`/`EventLoop` |
+| Область | Адрес | Размер | Содержимое |
+| --- | --- | ---: | --- |
+| **Flash (код ядра)** | `0x08000000` | 384 КБ | Ядро `hello_rtos`: драйверы, `kernel::rtos`, LittleFS, mbedTLS, `KernelRuntime`, `boot_guard`. Около **103 КБ** (`.text` + `.data`) |
+| **Flash (сектор 7)** | `0x08060000` | 128 КБ | `DeviceSecrets` + `FlashConfig` (CRC-32): Wi-Fi, IoT-креды, настройки |
+| **Main SRAM (DMA)** | `0x20000000` | 128 КБ | Куча апплетов (64 КБ), стеки `app-loop` (5 КБ) и `esp-driver` (2 КБ), DMA UART, буфер SWD-моста |
+| **CCMRAM (non-DMA)** | `0x10000000` | 64 КБ | Пул mbedTLS (20 КБ), `g_esp_net`, LittleFS, `KernelTlsSession`, `ModuleLoader`/`EventLoop` |
+| **Backup SRAM** | `0x40024000` | 4 КБ | Счётчик загрузок и флаги `boot_guard` (безопасный режим, `uart_loading`) |
 
 ### Файловые системы
 
@@ -126,14 +261,11 @@ sequenceDiagram
 W25Q16 (2 МБ, SPI1, LittleFS → /flash/)
 ├── apps/
 │   ├── autostart.txt      # список апплетов автозапуска
-│   ├── <name>.app         # бинарники апплетов (http, site, store, coap, mqtt, iot)
+│   ├── <name>.app         # бинарники апплетов (uart, http, store, site, iot, coap, mqtt)
 │   └── <name>.json        # манифесты метаданных и properties для iot-platform
 ├── cfg/
-│   └── iot.json           # сохранённые настройки апплета iot (logsEnabled, logLevel)
-└── site/
-    ├── index.html.gz
-    ├── cat-broken.jpg
-    └── favicon.ico
+│   └── iot.json           # настройки апплета iot (logsEnabled, logLevel)
+└── site/                  # статика для site.app
 
 microSD (SDIO, LittleFS → /fs/)
 └── boot.txt               # счётчик загрузок платы
@@ -144,11 +276,11 @@ microSD (SDIO, LittleFS → /fs/)
 | Периферия | Пины STM32 | Назначение |
 | --- | --- | --- |
 | ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Wi-Fi / TCP / UDP (ESP-AT, 460800 бод, DMA) |
-| Консоль / загрузчик (USART2) | PA2 (TX), PA3 (RX) | Логи и `UartLoader` (115200 бод) |
-| W25Q16 (SPI1) | PA15, PB3, PB4, PB5 | Внешняя флеш 2 МБ (`/flash/`) |
+| Консоль (USART2) | PA2 (TX), PA3 (RX) | Логи и `uart.app`, 115200 бод. TX работает; RX на текущей плате не отвечает |
+| W25Q16 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
 | microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`) |
-| LED D2 / heartbeat | PA1 / PD12 | Управляемый LED / системный пульс |
-| SWD | PA13, PA14 | Прошивка, отладка и SWD-мост `UartLoader` |
+| LED / heartbeat | PA1 / PD12 | Управляемый LED / системный пульс |
+| SWD | PA13 (SWDIO), PA14 (SWCLK) | Прошивка, отладка и SWD-мост консоли. SWO не выведен: PB3 занят W25Q16 |
 
 ![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
 
@@ -161,7 +293,7 @@ microSD (SDIO, LittleFS → /fs/)
 Требуются `arm-none-eabi-gcc`/`g++`, `cmake`, `ninja`, Python 3 и OpenOCD.
 
 ```bash
-# 1. Сборка микроядра и всех 6 апплетов + манифестов (build/debug/apps/*.{app,json})
+# 1. Сборка микроядра и всех апплетов + манифестов (build/debug/apps/*.{app,json})
 cmake --preset stm32-debug
 cmake --build --preset stm32-debug --target hello_rtos applets
 
@@ -171,19 +303,29 @@ cmake --build --preset stm32-debug --target provision_secrets
 # 3. Прошивка микроядра по SWD
 cmake --build --preset stm32-debug --target flash_hello_rtos
 
-# 4. Заливка .app + .json и запуск апплетов по SWD (или COM3)
+# 4. Заливка .app + .json и запуск апплетов по SWD
 python tools/uart_upload.py swd put-apps build/debug/apps
 python tools/uart_upload.py swd start iot
 python tools/uart_upload.py swd apps
 
-# Или обновление по сети через store.app (требует UPLOAD_TOKEN):
+# Обновление по сети через store.app (требует UPLOAD_TOKEN):
 python tools/publish_apps.py <device-ip>
 python tools/publish_site.py <device-ip>
 ```
 
+### Обновление с прошивки без `uart.app`
+
+Ядро до ABI 4 с таблицей `console` не умеет запускать `uart.app`. Порядок обновления:
+
+1. Залить файлы с работающей старой прошивкой по SWD, не меняя `autostart.txt`: `put build/debug/apps/uart.app apps/uart.app` и `uart.json`.
+2. Записать `autostart.txt`, где `uart` стоит первым. Старое ядро читает этот файл только при загрузке, поэтому до перепрошивки ничего не меняется.
+3. Прошить новое ядро (`flash_hello_rtos`) и проверить `swd ping`, `swd apps`, `swd boot`.
+
+Если записать `uart` в `autostart.txt` до прошивки, старое ядро при следующей перезагрузке запустит `uart.app` без таблицы `console` и может упасть.
+
 ### Хост-тесты (doctest + CTest)
 
-Ядро (`EventLoop`, `NetMux`, `NetIpd`, `ModuleLoader`, `UartLoader`), кодеки и все 6 апплетов тестируются на хосте:
+Ядро (`EventLoop`, `NetMux`, `NetIpd`, `ModuleLoader`, протокол `UartLoader`, политика безопасного режима `boot_policy`), кодеки и апплеты тестируются на хосте. Тесты `iot.app` покрывают оба транспорта и переключение между ними:
 
 ```bash
 cmake -S tests -B build/host-tests

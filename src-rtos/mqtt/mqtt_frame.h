@@ -30,7 +30,8 @@ public:
         Error,      ///< The stream is not valid MQTT; the reason is in the out-parameter.
     };
 
-    MqttFrameReader(uint8_t* buf, size_t cap) noexcept : buf_(buf), cap_(cap) {}
+    constexpr MqttFrameReader() noexcept = default;
+    constexpr MqttFrameReader(uint8_t* buf, size_t cap) noexcept : buf_(buf), cap_(cap) {}
 
     /** @brief Start the next packet. */
     void reset() noexcept;
@@ -57,8 +58,8 @@ public:
     etl::span<const uint8_t> body() const noexcept { return {buf_ + head_, remaining_}; }
 
 private:
-    uint8_t* buf_;
-    size_t   cap_;
+    uint8_t* buf_       = nullptr;
+    size_t   cap_       = 0;
     size_t   filled_    = 0;    ///< Bytes stored so far.
     size_t   parsed_    = 0;    ///< Header bytes already examined.
     size_t   head_      = 0;    ///< Fixed header length, known once the length is decoded.

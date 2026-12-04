@@ -301,6 +301,8 @@ def main() -> int:
     p_stop = sub.add_parser("stop")
     p_stop.add_argument("name")
     sub.add_parser("reboot")
+    p_boot = sub.add_parser("boot", help="show boot status, or set next-boot mode: normal | safe")
+    p_boot.add_argument("mode", choices=["normal", "safe"], nargs="?")
 
     args = parser.parse_args()
 
@@ -329,6 +331,8 @@ def main() -> int:
             print(send_cmd(link, f"!RM {args.volume} {args.remote}"))
         elif args.cmd == "apps":
             print(send_cmd(link, "!APPS"))
+        elif args.cmd == "boot":
+            print(send_cmd(link, "!BOOT" + (f" {args.mode}" if args.mode else "")))
         elif args.cmd == "start":
             print(send_cmd(link, f"!START {args.name}", timeout=10.0))
         elif args.cmd == "stop":

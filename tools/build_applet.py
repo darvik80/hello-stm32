@@ -94,6 +94,7 @@ EXTRA_SOURCES = {
     "site": ["src-rtos/web/assets/not_found_page.cpp"],
     "coap": ["src-rtos/coap/coap_codec.cpp"],
     "mqtt": ["src-rtos/mqtt/mqtt_codec.cpp", "src-rtos/mqtt/mqtt_frame.cpp"],
+    "uart": ["src-rtos/kernel/uart_loader.cpp"],
 }
 
 
@@ -184,6 +185,14 @@ def build(name: str, entry: pathlib.Path, cxx: str, out_dir: pathlib.Path) -> pa
         else:
             cmd = [cxx, *CXX_FLAGS, *COMMON_FLAGS, "-c", str(src_path), "-o", str(obj)]
         run(cmd)
+        # ModuleLoader does not run .init_array; reject any dynamic C++ global constructor
+        # at build time instead of shipping a silently zero-initialized object.
+        obj_hdrs = subprocess.check_output([tool(cxx, "objdump"), "-h", str(obj)], text=True)
+        for line in obj_hdrs.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and parts[1].startswith(".init_array") and int(parts[2], 16) > 0:
+                sys.exit(f"{name}: {src_path.name} has dynamic global constructors ({parts[1]}). "
+                         f"Initialize objects inside init() instead.")
         objects.append(str(obj))
 
     elf = work / f"{name}.elf"

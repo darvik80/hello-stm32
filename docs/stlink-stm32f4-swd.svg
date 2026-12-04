@@ -29,7 +29,7 @@
       <text x="402" y="406">SWCLK</text>
       <text x="402" y="476">GND</text>
       <text x="402" y="546">RST / NRST</text>
-      <text x="402" y="616" fill="#94a3b8">SWO (опц.)</text>
+      <text x="402" y="616" fill="#94a3b8">SWO (не подключать)</text>
     </g>
 
     <!-- ================= STM32F4 card ================= -->
@@ -44,14 +44,14 @@
       <text x="1098" y="406">PA14 — SWCLK</text>
       <text x="1098" y="476">GND</text>
       <text x="1098" y="546">NRST</text>
-      <text x="1098" y="616" fill="#94a3b8">PB3 — SWO (опц.)</text>
+      <text x="1098" y="616" fill="#94a3b8">PB3 — занят (SCK W25Q16)</text>
     </g>
     <g font-size="13" fill="#64748b">
       <text x="1098" y="286">опорное напряжение / питание</text>
       <text x="1098" y="356">JTMS, двунаправленный</text>
       <text x="1098" y="426">JTCK, такт от ST-Link</text>
       <text x="1098" y="566">сброс, активный низкий</text>
-      <text x="1098" y="636">trace-вывод, не обязателен</text>
+      <text x="1098" y="636">SWO не выведен: конфликт с SPI1</text>
     </g>
 
     <!-- ================= wires ================= -->
@@ -100,7 +100,7 @@
     <circle cx="420" cy="610" r="6" fill="#ffffff" stroke="#ea580c" stroke-width="2" opacity="0.7"/>
     <circle cx="1080" cy="610" r="6" fill="#ffffff" stroke="#ea580c" stroke-width="2" opacity="0.7"/>
     <text x="750" y="598" text-anchor="middle" font-size="16" font-weight="600" fill="#ea580c" opacity="0.75">
-      SWO — только для trace
+      SWO — не подключать (PB3 занят W25Q16)
     </text>
 
     <!-- ================= memo ================= -->
@@ -112,7 +112,7 @@
       <text x="88" y="820">• 3.3V у клона — выход: питай плату, только если она не запитана иначе.</text>
       <text x="88" y="850">   На 20-pin VTref (pin 1) — это вход опорного напряжения.</text>
       <text x="88" y="880">• NRST помогает, если MCU в sleep, заблокирован или сразу после сброса.</text>
-      <text x="88" y="910">• SWO (PB3) нужен только для trace, прошивка работает без него.</text>
+      <text x="88" y="910">• SWO не используем: PB3 — SCK для W25Q16 (SPI1). Прошивка работает без него.</text>
 
       <text x="790" y="790">• 20-pin ST-Link: 1 VTref, 7 SWDIO, 9 SWCLK, 13 SWO,</text>
       <text x="806" y="814">15 nRESET, GND = 4 / 6 / 8 / 10 / 12.</text>

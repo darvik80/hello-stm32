@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "board/board.h"
+#include "kernel/boot_guard.h"
 #include "kernel/kernel_crypto.h"
 #include "led.h"
 #include "log.h"
@@ -63,7 +64,9 @@ size_t swd_rx_read(uint8_t* dst, size_t cap) noexcept
 constexpr char kAppDir[]        = "apps/";
 constexpr char kAppSuffix[]     = ".app";
 constexpr char kAutostartPath[] = "apps/autostart.txt";
-const char* const kDefaultApps[] = {"http", "store", "site", "iot"};
+const char* const kDefaultApps[] = {"uart", "http", "store", "site", "iot"};
+/// Recovery set for safe mode: console, then the HTTP upload path (store pulls in http).
+const char* const kSafeApps[]    = {"uart", "http", "store"};
 
 BoardCallbacks g_cb{};
 kernel::rtos::Mutex g_fs_mutex;
@@ -73,18 +76,18 @@ uint32_t       g_irq_saved = 0;
 CCMRAM_BSS EventLoop    g_loop;
 CCMRAM_BSS NetMux       g_mux;
 CCMRAM_BSS ModuleLoader g_loader;
-CCMRAM_BSS UartLoader   g_uart_loader;
 
-KernelSysApi    g_sys_api{};
-KernelLoopApi   g_loop_api{};
-KernelLogApi    g_log_api{};
-KernelHwApi     g_hw_api{};
-KernelConfigApi g_cfg_api{};
-KernelFsApi     g_fs_api{};
-KernelNetApi    g_net_api{};
-KernelCryptoApi g_crypto_api{};
-KernelAppletApi g_applet_api{};
-KernelApi       g_root_api{};
+KernelSysApi     g_sys_api{};
+KernelLoopApi    g_loop_api{};
+KernelLogApi     g_log_api{};
+KernelHwApi      g_hw_api{};
+KernelConfigApi  g_cfg_api{};
+KernelFsApi      g_fs_api{};
+KernelNetApi     g_net_api{};
+KernelCryptoApi  g_crypto_api{};
+KernelAppletApi  g_applet_api{};
+KernelConsoleApi g_console_api{};
+KernelApi        g_root_api{};
 
 KernelLogSink   g_ext_log_sink = nullptr;
 void*           g_ext_log_ctx  = nullptr;
@@ -200,6 +203,31 @@ bool dir_bridge(const char* name, uint32_t size, bool is_dir, void* raw)
     return b->cb(name, size, is_dir ? 1 : 0, b->ctx) != 0;
 }
 
+//--- KernelConsoleApi bridge: USART2 plus the SWD loader bridge ---
+
+void console_write(const char* data, uint32_t len)
+{
+    uart_write(data, len);
+    swd_tx_write(data, len);
+}
+
+uint32_t console_read(uint8_t* dst, uint32_t cap)
+{
+    const size_t from_uart = uart_read(dst, cap);
+    const size_t from_swd  = swd_rx_read(dst + from_uart, cap - from_uart);
+    return static_cast<uint32_t>(from_uart + from_swd);
+}
+
+void console_set_mute(int mute)
+{
+    Log::set_console_enabled(mute == 0);
+}
+
+int console_boot(const char* arg, char* out, uint32_t cap)
+{
+    return boot_guard::command(arg, out, cap) ? 1 : 0;
+}
+
 bool is_sep(char c) noexcept
 {
     return c == '\n' || c == '\r' || c == ' ' || c == ',' || c == '\t';
@@ -229,7 +257,8 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_sys_api.reboot   = [](uint32_t d) { if (g_cb.reboot) g_cb.reboot(d); };
     g_sys_api.alloc    = [](size_t n) -> void* { return std::malloc(n); };
     g_sys_api.free     = [](void* p) { std::free(p); };
-    g_sys_api.metrics  = [](KernelMetrics* out) { if (g_cb.metrics && out) g_cb.metrics(out); };
+    g_sys_api.metrics     = [](KernelMetrics* out) { if (g_cb.metrics && out) g_cb.metrics(out); };
+    g_sys_api.ccm_metrics = [](KernelCcmMetrics* out) { if (g_cb.ccm_metrics && out) g_cb.ccm_metrics(out); };
 
     // 4. Loop API
     g_loop_api.timer_add    = [](uint32_t d, int r, KernelCallback fn, void* c) { return g_loop.timer_add(d, r != 0, fn, c); };
@@ -267,11 +296,9 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_cfg_api.wifi_pass     = []() -> const char* { return g_cb.wifi_pass     ? g_cb.wifi_pass()     : ""; };
     g_cfg_api.upload_token  = []() -> const char* { return g_cb.upload_token  ? g_cb.upload_token()  : ""; };
     g_cfg_api.iot_host      = []() -> const char* { return g_cb.iot_host      ? g_cb.iot_host()      : ""; };
-    g_cfg_api.iot_port      = []() -> uint16_t    { return g_cb.iot_port      ? g_cb.iot_port()      : 0u; };
     g_cfg_api.iot_product   = []() -> const char* { return g_cb.iot_product   ? g_cb.iot_product()   : ""; };
     g_cfg_api.iot_device    = []() -> const char* { return g_cb.iot_device    ? g_cb.iot_device()    : ""; };
     g_cfg_api.iot_token     = []() -> const char* { return g_cb.iot_token     ? g_cb.iot_token()     : ""; };
-    g_cfg_api.iot_transport = []() -> KernelIotTransport { return g_cb.iot_transport ? g_cb.iot_transport() : KERNEL_IOT_COAP; };
     g_cfg_api.iot_dtls      = []() -> int         { return g_cb.iot_dtls      ? g_cb.iot_dtls()      : 0; };
 
     // 8. FS API
@@ -401,24 +428,19 @@ void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
     g_root_api.crypto = &g_crypto_api;
     g_root_api.applet = &g_applet_api;
 
-    // 12. ModuleLoader (zero baked-in applets!)
+    // 12. Operator console (USART2 + SWD bridge), drained by the uart applet
+    g_console_api.write        = console_write;
+    g_console_api.read         = console_read;
+    g_console_api.set_mute     = console_set_mute;
+    g_console_api.boot_command = console_boot;
+    g_root_api.console         = &g_console_api;
+
+    // 13. ModuleLoader (zero baked-in applets!)
     ModuleLoader::Config mcfg{};
     mcfg.store      = &g_image_store;
     mcfg.kernel_api = &g_root_api;
     mcfg.loop       = &g_loop;
     g_loader.configure(mcfg);
-
-    // 13. UartLoader on USART2 + SWD RTT bridge
-    UartLoader::Hooks uh{};
-    uh.tx = [](const char* d, size_t n, void*) {
-        uart_write(d, n);
-        swd_tx_write(d, n);
-    };
-    uh.set_quiet = [](bool q, void*) { Log::set_console_enabled(!q); };
-    uh.reboot    = [](void*) { if (g_cb.reboot) g_cb.reboot(100); };
-    uh.fs        = &g_fs_api;
-    uh.applet    = &g_applet_api;
-    g_uart_loader.set_hooks(uh);
 
     uart_set_rx_wake(wake_app_isr, nullptr);
 }
@@ -427,25 +449,45 @@ const KernelApi* api() noexcept { return &g_root_api; }
 EventLoop&    event_loop() noexcept { return g_loop; }
 NetMux&       net_mux() noexcept { return g_mux; }
 ModuleLoader& module_loader() noexcept { return g_loader; }
-UartLoader&   uart_loader() noexcept { return g_uart_loader; }
 
-void poll_uart_loader() noexcept
+namespace {
+
+/// Load one applet during boot, guarding "uart" with the BKPSRAM crash flag.
+void load_boot_applet(const char* name, const char* why) noexcept
 {
-    uint8_t buf[64];
-    for (;;) {
-        const size_t n = uart_read(buf, sizeof buf);
-        if (n == 0) break;
-        g_uart_loader.feed(buf, n);
+    const bool is_uart = (std::strcmp(name, "uart") == 0);
+    if (is_uart && boot_guard::skip_uart()) {
+        LOG_WARN("app", "%s uart skipped (crashed on previous boot)", why);
+        return;
     }
-    for (;;) {
-        const size_t n = swd_rx_read(buf, sizeof buf);
-        if (n == 0) break;
-        g_uart_loader.feed(buf, n);
+    if (is_uart) boot_guard::uart_load_begin();
+    char err[48] = "";
+    if (!g_applet_api.load(name, err, sizeof err)) {
+        LOG_WARN("app", "%s %s: %s", why, name, err);
     }
+    if (is_uart) boot_guard::uart_load_end();
 }
+
+/// Load applets by name. Never touches autostart.txt (the caller owns that decision).
+void load_names(const char* const* names, size_t count, const char* why) noexcept
+{
+    ++g_suppress_autostart_save;
+    for (size_t i = 0; i < count; ++i) {
+        load_boot_applet(names[i], why);
+    }
+    --g_suppress_autostart_save;
+}
+
+} // namespace
 
 void load_autostart() noexcept
 {
+    if (boot_guard::safe_mode()) {
+        // autostart.txt is kept as is: after !BOOT normal the full list comes back.
+        load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");
+        return;
+    }
+
     char list[128]{};
     uint32_t size = 0;
     bool have = false;
@@ -465,10 +507,7 @@ void load_autostart() noexcept
     ++g_suppress_autostart_save;
     if (!have) {
         for (const char* name : kDefaultApps) {
-            char err[48] = "";
-            if (!g_applet_api.load(name, err, sizeof err)) {
-                LOG_WARN("app", "autostart %s: %s (upload via tools/uart_upload.py)", name, err);
-            }
+            load_boot_applet(name, "autostart");
         }
         --g_suppress_autostart_save;
         return;
@@ -482,10 +521,7 @@ void load_autostart() noexcept
         while (*p && !is_sep(*p)) ++p;
         const char saved = *p;
         *p = '\0';
-        char err[48] = "";
-        if (!g_applet_api.load(name, err, sizeof err)) {
-            LOG_WARN("app", "autostart %s: %s", name, err);
-        }
+        load_boot_applet(name, "autostart");
         *p = saved;
     }
     --g_suppress_autostart_save;

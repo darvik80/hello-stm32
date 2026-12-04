@@ -82,6 +82,14 @@ struct FakeBoard {
         h.tx        = [](const char* d, size_t n, void* c) { static_cast<FakeBoard*>(c)->tx_log.append(d, n); };
         h.set_quiet = [](bool q, void* c) { static_cast<FakeBoard*>(c)->quiet = q; };
         h.reboot    = [](void* c) { static_cast<FakeBoard*>(c)->rebooted = true; };
+        h.boot      = [](const char* arg, char* out, size_t cap, void*) -> bool {
+            if (arg[0] == '\0' || std::strcmp(arg, "normal") == 0 || std::strcmp(arg, "safe") == 0) {
+                std::snprintf(out, cap, "ok:%s", arg);
+                return true;
+            }
+            std::snprintf(out, cap, "usage: !BOOT [normal|safe]");
+            return false;
+        };
         h.fs        = &fs;
         h.ctx       = this;
         loader.set_hooks(h);
@@ -146,6 +154,14 @@ TEST_CASE("PUT + Base64 chunks + END stores file with verified CRC-32 and toggle
     CHECK(b.send("!LS flash") == "!OK apps/http.app:300\n");
     CHECK(b.send("!RM flash apps/http.app") == "!OK\n");
     CHECK(b.files.empty());
+}
+
+TEST_CASE("!BOOT forwards its argument and reports usage errors")
+{
+    FakeBoard b;
+    CHECK(b.send("!BOOT") == "!OK ok:\n");
+    CHECK(b.send("!BOOT normal") == "!OK ok:normal\n");
+    CHECK(b.send("!BOOT bogus").rfind("!ERR usage", 0) == 0);
 }
 
 TEST_CASE("corrupted chunk CRC is rejected without corrupting transfer")

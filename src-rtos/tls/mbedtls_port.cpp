@@ -85,4 +85,9 @@ bool tls_port_init() noexcept
     return g_pool_ready;
 }
 
+uint32_t tls_pool_total_bytes() noexcept
+{
+    return static_cast<uint32_t>(sizeof(g_tls_pool));
+}
+
 } // namespace cogitor::tls

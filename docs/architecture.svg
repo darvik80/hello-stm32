@@ -31,6 +31,12 @@
   <line x1="250" y1="100" x2="220" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
 
   <!-- IoT applets -->
+  <!-- Console applet -->
+  <rect x="370" y="56" width="140" height="44" rx="7" fill="#ffffff" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="440" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">uart.app</text>
+  <text x="440" y="91" text-anchor="middle" font-size="10.5" fill="#475569">USART2 · SWD · !PING</text>
+  <line x1="395" y1="100" x2="395" y2="204" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
+
   <rect x="530" y="56" width="220" height="44" rx="7" fill="#ffffff" stroke="#60a5fa" stroke-width="1.5"/>
   <text x="640" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">iot.app</text>
   <text x="640" y="91" text-anchor="middle" font-size="10.5" fill="#475569">Cogitor IoT v1 · telemetry · RPC · logs</text>
@@ -49,7 +55,7 @@
   <!-- ABI 4 Bus -->
   <rect x="20" y="204" width="880" height="40" rx="8" fill="#1e293b"/>
   <text x="460" y="229" text-anchor="middle" font-size="13" font-weight="700" fill="#f8fafc">
-    KernelApi (ABI 4):   sys  ·  loop  ·  log  ·  hw  ·  config  ·  fs  ·  net  ·  crypto  ·  applet
+    KernelApi (ABI 4):   sys  ·  loop  ·  log  ·  hw  ·  config  ·  fs  ·  net  ·  crypto  ·  applet  ·  console
   </text>
 
   <line x1="190" y1="174" x2="190" y2="204" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
@@ -58,16 +64,16 @@
 
   <!-- Layer 2: Microkernel -->
   <rect x="20" y="260" width="880" height="142" rx="10" fill="#f0fdf4" stroke="#86efac" stroke-width="1.5"/>
-  <text x="36" y="284" font-size="13" font-weight="700" fill="#14532d">МИКРОЯДРО hello_rtos (105 КБ Flash · kernel::rtos 2 потока · 0 встроенных апплетов)</text>
+  <text x="36" y="284" font-size="13" font-weight="700" fill="#14532d">МИКРОЯДРО hello_rtos (≈103 КБ Flash · kernel::rtos, 2 потока · 0 встроенных апплетов)</text>
 
   <rect x="36" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
-  <text x="136" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">TProcApp (pr1, 5 КБ)</text>
+  <text x="136" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">app-loop (prio 1, 5 КБ)</text>
   <text x="136" y="336" text-anchor="middle" font-size="11" fill="#334155">EventLoop · IWDG · PD12</text>
   <text x="136" y="352" text-anchor="middle" font-size="11" fill="#334155">ModuleLoader (reloc, refcount)</text>
-  <text x="136" y="368" text-anchor="middle" font-size="11" fill="#334155">UartLoader (USART2 + SWD)</text>
+  <text x="136" y="368" text-anchor="middle" font-size="11" fill="#334155">boot_guard (BKPSRAM)</text>
 
   <rect x="252" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
-  <text x="352" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">TProcEsp (pr0, 2 КБ)</text>
+  <text x="352" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">esp-driver (prio 0, 2 КБ)</text>
   <text x="352" y="336" text-anchor="middle" font-size="11" fill="#334155">NetMux (до 5 сокетов)</text>
   <text x="352" y="352" text-anchor="middle" font-size="11" fill="#334155">EspAtNetDriver (AT + IPD)</text>
   <text x="352" y="368" text-anchor="middle" font-size="11" fill="#334155">EspUart (USART3 DMA RX)</text>

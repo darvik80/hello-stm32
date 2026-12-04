@@ -54,6 +54,7 @@ add_executable(host_tests
   kernel_event_loop_test.cpp
   kernel_module_loader_test.cpp
   kernel_uart_loader_test.cpp
+  kernel_boot_policy_test.cpp
   kernel_net_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c

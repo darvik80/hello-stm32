@@ -3,8 +3,8 @@
 
 /**
  * @file kernel_runtime.h
- * @brief Assembles the STM32 microkernel: KernelApi tables, EventLoop, NetMux,
- *        ModuleLoader (ABI 4, zero baked-in applets), CryptoApi, and UartLoader.
+ * @brief Assembles the STM32 microkernel: KernelApi tables (incl. the operator console),
+ *        EventLoop, NetMux, ModuleLoader (ABI 4, zero baked-in applets), CryptoApi.
  */
 
 #include <cstdint>
@@ -14,7 +14,6 @@
 #include "kernel/module_loader.h"
 #include "kernel/net_mux.h"
 #include "kernel/rtos.h"
-#include "kernel/uart_loader.h"
 
 class Led;
 
@@ -23,15 +22,14 @@ namespace kernel {
 struct BoardCallbacks {
     void     (*reboot)(uint32_t delay_ms)       = nullptr;
     void     (*metrics)(KernelMetrics* out)     = nullptr;
+    void     (*ccm_metrics)(KernelCcmMetrics* out) = nullptr;
     const char* (*wifi_ssid)()                  = nullptr;
     const char* (*wifi_pass)()                  = nullptr;
     const char* (*upload_token)()               = nullptr;
     const char* (*iot_host)()                   = nullptr;
-    uint16_t    (*iot_port)()                   = nullptr;
     const char* (*iot_product)()                = nullptr;
     const char* (*iot_device)()                 = nullptr;
     const char* (*iot_token)()                  = nullptr;
-    KernelIotTransport (*iot_transport)()       = nullptr;
     int         (*iot_dtls)()                   = nullptr;
     Led*        web_led                         = nullptr;
     kernel::rtos::Event* app_wake               = nullptr;
@@ -46,12 +44,11 @@ const KernelApi* api() noexcept;
 EventLoop&    event_loop() noexcept;
 NetMux&       net_mux() noexcept;
 ModuleLoader& module_loader() noexcept;
-UartLoader&   uart_loader() noexcept;
-
-/** @brief Drain USART2 RX bytes into UartLoader (called from TProcApp). */
-void poll_uart_loader() noexcept;
-
-/** @brief Load applets listed in /flash/apps/autostart.txt (or default http,store,site). */
+/**
+ * @brief Load applets listed in /flash/apps/autostart.txt (default uart,http,store,site,iot).
+ *        In safe mode (see boot_guard.h) loads only the recovery set uart,http,store and
+ *        leaves autostart.txt untouched.
+ */
 void load_autostart() noexcept;
 
 /** @brief Save currently running applets to /flash/apps/autostart.txt. */

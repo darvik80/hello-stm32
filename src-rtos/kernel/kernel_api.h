@@ -49,6 +49,12 @@ typedef struct KernelMetrics {
     uint32_t flash_total_bytes;
 } KernelMetrics;
 
+typedef struct KernelCcmMetrics {
+    uint32_t ccm_used_bytes;      ///< Static CCMRAM usage (_eccmram - _sccmram), includes crypto pool.
+    uint32_t ccm_total_bytes;     ///< Total CCMRAM capacity (64 KiB on STM32F407).
+    uint32_t crypto_pool_bytes;   ///< Static mbedTLS allocator pool size in CCMRAM.
+} KernelCcmMetrics;
+
 typedef struct KernelSysApi {
     uint32_t (*now_ms)(void);
     uint32_t (*uptime_s)(void);
@@ -56,6 +62,7 @@ typedef struct KernelSysApi {
     void*    (*alloc)(size_t size);
     void     (*free)(void* ptr);
     void     (*metrics)(KernelMetrics* out);
+    void     (*ccm_metrics)(KernelCcmMetrics* out);
 } KernelSysApi;
 
 //==============================================================================
@@ -140,11 +147,11 @@ typedef struct KernelConfigApi {
     const char*        (*wifi_pass)(void);
     const char*        (*upload_token)(void);
     const char*        (*iot_host)(void);
-    uint16_t           (*iot_port)(void);
+    uint16_t           (*iot_port)(void);        /* reserved (ABI 4): NULL, iot.app picks the port */
     const char*        (*iot_product)(void);
     const char*        (*iot_device)(void);
     const char*        (*iot_token)(void);
-    KernelIotTransport (*iot_transport)(void);
+    KernelIotTransport (*iot_transport)(void);  /* reserved (ABI 4): NULL, transport is chosen at run time */
     int                (*iot_dtls)(void);
 } KernelConfigApi;
 
@@ -309,9 +316,29 @@ typedef struct KernelAppletApi {
 } KernelAppletApi;
 
 //==============================================================================
+// 10. Operator console (KernelConsoleApi): USART2 and the SWD bridge
+//==============================================================================
+
+typedef struct KernelConsoleApi {
+    /** @brief Write raw bytes to USART2 and to the SWD bridge. */
+    void     (*write)(const char* data, uint32_t len);
+    /** @brief Drain received bytes (USART2 first, then SWD bridge). Returns bytes copied. */
+    uint32_t (*read)(uint8_t* dst, uint32_t cap);
+    /** @brief Mute (1) or unmute (0) kernel log output on the console (during file uploads). */
+    void     (*set_mute)(int mute);
+    /** @brief `!BOOT` backend: empty arg = status, "normal" / "safe" = next-boot mode. 1 on ok. */
+    int      (*boot_command)(const char* arg, char* out, uint32_t cap);
+} KernelConsoleApi;
+
+//==============================================================================
 // Root KernelApi & AppletModule entry descriptor
 //==============================================================================
 
+/**
+ * Field order is part of the ABI: new tables are only appended, so applets built
+ * against an older header keep working. `console` was appended for uart.app; an
+ * applet that needs it must be loaded by firmware that provides it.
+ */
 typedef struct KernelApi {
     uint32_t               abi;     ///< KERNEL_ABI
     const KernelSysApi*    sys;
@@ -323,6 +350,7 @@ typedef struct KernelApi {
     const KernelNetApi*    net;
     const KernelCryptoApi* crypto;
     const KernelAppletApi* applet;
+    const KernelConsoleApi* console;   ///< Appended in ABI 4 (uart.app).
 } KernelApi;
 
 /**
