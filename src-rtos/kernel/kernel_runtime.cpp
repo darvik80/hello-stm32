@@ -480,8 +480,30 @@ void load_names(const char* const* names, size_t count, const char* why) noexcep
 
 } // namespace
 
+/// Every apps/<name>.app on flash gets a stopped slot, so applet list, status and !APPS show all
+/// installed applets, not only the ones loaded since boot.
+int register_installed_cb(const char* name, uint32_t, int is_dir, void*)
+{
+    if (is_dir) return 1;
+    const size_t n = std::strlen(name);
+    if (n <= 4 || std::strcmp(name + n - 4, ".app") != 0) return 1;
+    if (n - 4 >= APPLET_NAME_CAP) return 1;
+    char base[APPLET_NAME_CAP];
+    std::memcpy(base, name, n - 4);
+    base[n - 4] = '\0';
+    g_loader.register_stopped(base);
+    return 1;
+}
+
+void register_installed_applets() noexcept
+{
+    if (g_fs_api.list_dir) g_fs_api.list_dir(KERNEL_VOL_FLASH, "apps", register_installed_cb, nullptr);
+}
+
 void load_autostart() noexcept
 {
+    register_installed_applets();
+
     if (boot_guard::safe_mode()) {
         // autostart.txt is kept as is: after !BOOT normal the full list comes back.
         load_names(kSafeApps, sizeof kSafeApps / sizeof kSafeApps[0], "safe mode");

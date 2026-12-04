@@ -410,6 +410,12 @@ void* ModuleLoader::get_function(const char* applet_name, const char* func_name)
     return s.mod->get_function(func_name);
 }
 
+bool ModuleLoader::register_stopped(const char* name) noexcept
+{
+    if (!applet::valid_applet_name(name)) return false;
+    return ensure_slot(name) >= 0;
+}
+
 bool ModuleLoader::info(uint32_t index, KernelAppletStatus* out) const noexcept
 {
     if (index >= slot_count_ || !out) return false;

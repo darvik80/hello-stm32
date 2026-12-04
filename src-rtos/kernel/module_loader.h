@@ -86,6 +86,13 @@ public:
     /** @brief Inspect slot @p index. */
     bool info(uint32_t index, KernelAppletStatus* out) const noexcept;
 
+    /**
+     * @brief Give an installed applet a stopped slot before its first load, so info/list/status
+     *        show it. Without this an applet appears only after it has been loaded since boot.
+     *        False when the name is invalid or the table is full.
+     */
+    bool register_stopped(const char* name) noexcept;
+
     /** @brief Stop every running applet (in dependency-safe order) and free memory. */
     void unload_all() noexcept;
 

@@ -146,6 +146,28 @@ TEST_CASE("loading dependent auto-loads dependency, exposes get_function and enf
     CHECK(rig.loader.state("http") == KERNEL_APP_STOPPED);
 }
 
+TEST_CASE("an applet registered before its first load is listed as stopped and loads later")
+{
+    TestRig rig;
+    char err[64] = "";
+    CHECK(rig.loader.register_stopped("site"));
+    CHECK(rig.loader.register_stopped("http"));
+    CHECK_FALSE(rig.loader.register_stopped("Bad-Name!"));
+
+    CHECK(rig.loader.count() == 2);
+    CHECK(rig.loader.state("site") == KERNEL_APP_STOPPED);
+    KernelAppletStatus st{};
+    REQUIRE(rig.loader.info(0, &st));
+    CHECK(std::strcmp(st.name, "site") == 0);
+    CHECK(st.state == KERNEL_APP_STOPPED);
+    CHECK(st.mem_bytes == 0);
+
+    // The stopped slot is reused by load, not duplicated.
+    REQUIRE(rig.loader.load("site", err, sizeof err));
+    CHECK(rig.loader.count() == 2);
+    CHECK(rig.loader.state("site") == KERNEL_APP_RUNNING);
+}
+
 TEST_CASE("cyclic dependencies are rejected cleanly")
 {
     TestRig rig;
