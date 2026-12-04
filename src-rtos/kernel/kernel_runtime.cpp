@@ -13,9 +13,52 @@
 #include "storage/flash_fs.h"
 #include "storage/lfs_volume.h"
 
+// SWD RTT-like console bridge in main SRAM (accessible by OpenOCD AHB-AP without halting).
+// Feeds the exact same UartLoader protocol as USART2 when PA3 RX is not wired.
+extern "C" {
+struct alignas(4) SwdLoaderBridge {
+    uint32_t          magic;     // 0x4C445231 ("LDR1")
+    uint32_t          cap;       // 512 (power of two)
+    volatile uint32_t rx_head;   // written by host (OpenOCD)
+    volatile uint32_t rx_tail;   // written by MCU
+    volatile uint32_t tx_head;   // written by MCU
+    volatile uint32_t tx_tail;   // written by host (OpenOCD)
+    uint8_t           rx[512];
+    uint8_t           tx[512];
+};
+
+__attribute__((used))
+SwdLoaderBridge g_swd_loader_bridge = {0x4C445231u, 512u, 0u, 0u, 0u, 0u, {}, {}};
+}
+
 namespace kernel {
 
 namespace {
+
+void swd_tx_write(const char* d, size_t n) noexcept
+{
+    auto& b = g_swd_loader_bridge;
+    const uint32_t mask = b.cap - 1u;
+    for (size_t i = 0; i < n; ++i) {
+        if (b.tx_head - b.tx_tail >= b.cap) break;
+        b.tx[b.tx_head & mask] = static_cast<uint8_t>(d[i]);
+        __DMB();
+        b.tx_head = b.tx_head + 1u;
+    }
+}
+
+size_t swd_rx_read(uint8_t* dst, size_t cap) noexcept
+{
+    auto& b = g_swd_loader_bridge;
+    const uint32_t mask = b.cap - 1u;
+    size_t n = 0;
+    while (n < cap && b.rx_head != b.rx_tail) {
+        __DMB();
+        dst[n++] = b.rx[b.rx_tail & mask];
+        b.rx_tail = b.rx_tail + 1u;
+    }
+    return n;
+}
 
 constexpr char kAppDir[]        = "apps/";
 constexpr char kAppSuffix[]     = ".app";

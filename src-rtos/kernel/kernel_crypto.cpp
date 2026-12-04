@@ -25,8 +25,9 @@ struct KernelTlsSession {
     mbedtls_entropy_context  entropy{};
     mbedtls_ctr_drbg_context ctr_drbg{};
 
-    // Single-record inbound ciphertext buffer populated by on_recv callback.
+    // Single-record inbound ciphertext + decrypted plaintext scratch (in CCMRAM, off stack).
     uint8_t  rx_buf[1280]{};
+    uint8_t  plain_buf[1024]{};
     uint32_t rx_len = 0;
     uint32_t rx_pos = 0;
 
@@ -232,11 +233,10 @@ void tls_drive(KernelTlsSession* s) noexcept
     }
 
     if (s->handshaked) {
-        uint8_t plain[1024];
         while (s->in_use) {
-            const int n = mbedtls_ssl_read(&s->ssl, plain, sizeof plain);
+            const int n = mbedtls_ssl_read(&s->ssl, s->plain_buf, sizeof s->plain_buf);
             if (n > 0) {
-                if (s->cb.on_recv) s->cb.on_recv(s, plain, static_cast<uint32_t>(n), s->user_ctx);
+                if (s->cb.on_recv) s->cb.on_recv(s, s->plain_buf, static_cast<uint32_t>(n), s->user_ctx);
             } else if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
                 break;
             } else {
@@ -343,6 +343,10 @@ KernelTlsSession* c_tls_wrap(KernelSocket sock, const KernelTlsConfig* cfg,
     if (mbedtls_ssl_setup(&s->ssl, &s->conf) != 0) {
         cleanup_session(s);
         return nullptr;
+    }
+
+    if (cfg->sni && cfg->sni[0] != '\0') {
+        mbedtls_ssl_set_hostname(&s->ssl, cfg->sni);
     }
 
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, nullptr);

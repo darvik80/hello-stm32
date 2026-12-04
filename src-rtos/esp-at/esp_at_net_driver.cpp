@@ -477,7 +477,7 @@ bool EspAtNetDriver::open_client(uint8_t id, KernelSockProto proto,
     c.ok_alt     = "ALREADY CONNECTED";
     if (proto == KERNEL_PROTO_UDP) {
         udp_mask_ = static_cast<uint8_t>(udp_mask_ | (1u << id));
-        const uint16_t local_port = static_cast<uint16_t>(56830u + id);
+        const uint16_t local_port = static_cast<uint16_t>(50000u + ((ticks_ms() + id * 131u) & 0x1FFFu));
         std::snprintf(c.text, sizeof c.text, "AT+CIPSTART=%u,\"UDP\",\"%s\",%u,%u,0",
                       static_cast<unsigned>(id), host, static_cast<unsigned>(port),
                       static_cast<unsigned>(local_port));
