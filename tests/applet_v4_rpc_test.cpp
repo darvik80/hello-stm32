@@ -99,13 +99,13 @@ TEST_CASE("rpc: allowed commands run with or without the leading '!'")
     CHECK(f.run("!APPS").rfind("!OK", 0) == 0);
 }
 
-TEST_CASE("rpc: the loader is case sensitive, so a lowercase command is never run")
+TEST_CASE("rpc: command names are case-insensitive, so '!ping' is the same as '!PING'")
 {
     Fixture f;
-    // The filter compares upper-cased words, the loader does not: "!ping" passes the filter
-    // and the loader rejects it as an unknown command. Nothing runs either way.
-    CHECK(f.run("!ping") == "!ERR unknown command\n");
-    CHECK(g_unloaded.empty());
+    CHECK(f.run("!ping") == "!OK PONG\n");
+    CHECK(f.run("stop http").rfind("!OK", 0) == 0);
+    REQUIRE(g_unloaded.size() == 1);
+    CHECK(g_unloaded[0] == "http");
 }
 
 TEST_CASE("rpc: commands that stream data or reboot are refused by exec")

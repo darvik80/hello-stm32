@@ -194,6 +194,11 @@ void UartLoader::handle_line(char* line) noexcept
     char* p = line;
     char* cmd = next_tok(p);
     if (!cmd) return;
+    // Command names are case-insensitive: "!ping" is "!PING". Arguments keep their case
+    // because paths on the volume are case-sensitive.
+    for (char* c = cmd; *c; ++c) {
+        if (*c >= 'a' && *c <= 'z') *c = static_cast<char>(*c - 'a' + 'A');
+    }
 
     if (std::strcmp(cmd, "!PING") == 0) {
         reply("!OK PONG\n");

@@ -117,6 +117,14 @@ TEST_CASE("PING responds and stray non-command lines are ignored")
     CHECK(b.send("!PING") == "!OK PONG\n");
 }
 
+TEST_CASE("command names are case-insensitive")
+{
+    FakeBoard b;
+    CHECK(b.send("!ping") == "!OK PONG\n");
+    CHECK(b.send("!Ping") == "!OK PONG\n");
+    CHECK(b.send("!pInG") == "!OK PONG\n");
+}
+
 TEST_CASE("PUT + Base64 chunks + END stores file with verified CRC-32 and toggles quiet mode")
 {
     FakeBoard b;
