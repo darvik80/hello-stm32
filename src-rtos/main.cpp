@@ -2,15 +2,14 @@
 //*
 //*     scmRTOS microkernel for STM32F407VET6 (ABI 4).
 //*
-//*     Four cooperating processes — zero application protocols in firmware:
+//*     Two cooperating processes — zero application protocols in firmware:
 //*
-//*       pr0  TProcTick  - OS::sleep(500 ms), signals heartbeat event.
-//*       pr1  TProcBlink - waits tick event and blinks PD12.
-//*       pr2  TProcEsp   - EspAtNetDriver: sole owner of USART3 (DMA RX).
+//*       pr0  TProcEsp   - EspAtNetDriver: sole owner of USART3 (DMA RX).
 //*                         Multiplexes up to 5 TCP/UDP sockets to NetMux.
-//*       pr3  TProcApp   - cooperative EventLoop + UartLoader (USART2 & SWD) +
+//*       pr1  TProcApp   - cooperative EventLoop + UartLoader (USART2 & SWD) +
 //*                         ModuleLoader hosting all dynamic applets from flash
-//*                         (http, site, store, coap, mqtt, iot, ...).
+//*                         (http, site, store, coap, mqtt, iot, ...), plus
+//*                         500 ms PD12 heartbeat and IWDG watchdog kick.
 //*
 //******************************************************************************
 
@@ -29,7 +28,6 @@
 #include "iot/iot_config.h"
 #include "kernel/kernel_runtime.h"
 #include "log.h"
-#include "service/blink_service.h"
 #include "service/led_service.h"
 #include "storage/card_fs.h"
 #include "storage/flash_fs.h"
@@ -46,27 +44,21 @@ extern char _estack;
 //------------------------------------------------------------------------------
 // LED services.
 //------------------------------------------------------------------------------
-LedService   g_led_heartbeat("heartbeat-led", Pin(Pin::Port::D, 12), false);
-BlinkService g_blink_heartbeat("heartbeat-blink", g_led_heartbeat);
-LedService   g_led_web("web-led", Pin(Pin::Port::A, 1), true);
+LedService g_led_heartbeat("heartbeat-led", Pin(Pin::Port::D, 12), false);
+LedService g_led_web("web-led", Pin(Pin::Port::A, 1), true);
 
 //------------------------------------------------------------------------------
 // Process types. Template stack size is in BYTES. Lower pr = higher priority.
 //------------------------------------------------------------------------------
-typedef OS::process<OS::pr0, 256>  TProcTick;
-typedef OS::process<OS::pr1, 384>  TProcBlink;
-typedef OS::process<OS::pr2, 2048> TProcEsp;
-typedef OS::process<OS::pr3, 5120> TProcApp;
+typedef OS::process<OS::pr0, 2048> TProcEsp;
+typedef OS::process<OS::pr1, 5120> TProcApp;
 
-TProcTick  ProcTick("tick-500ms");
-TProcBlink ProcBlink("heartbeat");
-TProcEsp   ProcEsp("esp-driver");
-TProcApp   ProcApp("app-loop");
+TProcEsp ProcEsp("esp-driver");
+TProcApp ProcApp("app-loop");
 
 //------------------------------------------------------------------------------
 // Synchronization & shared drivers.
 //------------------------------------------------------------------------------
-OS::TEventFlag tick_event;
 OS::TEventFlag esp_rx_event;   ///< USART3 burst end (ISR) and client requests
 OS::TEventFlag app_event;      ///< Network events, UART/SWD loader RX, EventLoop wake-up
 
@@ -82,6 +74,21 @@ volatile uint16_t g_cpu_permille    = 0;
 uint32_t          g_min_free_ram    = 0xFFFFFFFFu;
 uint32_t          g_last_ram_scan   = 0;
 uintptr_t         g_ram_paint_top   = 0;
+
+void iwdg_init_8s() noexcept
+{
+    // LSI ~32 kHz / 256 = 125 Hz; reload 1000 -> ~8.0 s timeout.
+    IWDG->KR  = 0x5555u; // enable PR/RLR write
+    IWDG->PR  = 6u;      // prescaler /256
+    IWDG->RLR = 1000u;
+    IWDG->KR  = 0xAAAAu; // reload
+    IWDG->KR  = 0xCCCCu; // start IWDG
+}
+
+void iwdg_kick() noexcept
+{
+    IWDG->KR = 0xAAAAu;
+}
 
 constexpr uint32_t  kTotalSramBytes  = 128u * 1024u;
 constexpr uintptr_t kFlashOrigin     = 0x08000000u;
@@ -120,9 +127,7 @@ uintptr_t isr_stack_low_addr() noexcept
 uint32_t process_stack_unused_bytes() noexcept
 {
     return static_cast<uint32_t>(
-        (ProcTick.stack_slack() +
-         ProcBlink.stack_slack() +
-         ProcEsp.stack_slack() +
+        (ProcEsp.stack_slack() +
          ProcApp.stack_slack()) * sizeof(stack_item_t));
 }
 
@@ -266,9 +271,20 @@ int main()
         Log::set_level(LogLevel::Info);
     }
 
-    LOG_INFO("app", "scmRTOS microkernel (ABI %u) on STM32F407VET6 @ 168 MHz",
-             static_cast<unsigned>(KERNEL_ABI));
-    LOG_INFO("app", "pr0=ticker, pr1=PD12 blink, pr2=esp-net, pr3=app-loop (4 procs, zero built-in applets)");
+    const uint32_t rcc_csr = RCC->CSR;
+    RCC->CSR |= RCC_CSR_RMVF;
+    const char* reset_reason =
+        (rcc_csr & RCC_CSR_WDGRSTF) ? "IWDG" :
+        (rcc_csr & RCC_CSR_SFTRSTF) ? "SW" :
+        (rcc_csr & RCC_CSR_PORRSTF) ? "POR" :
+        (rcc_csr & RCC_CSR_PADRSTF) ? "PIN" : "OTHER";
+
+    LOG_INFO("app", "scmRTOS microkernel (ABI %u) on STM32F407VET6 @ 168 MHz (reset=%s)",
+             static_cast<unsigned>(KERNEL_ABI), reset_reason);
+    if (rcc_csr & RCC_CSR_WDGRSTF) {
+        LOG_WARN("app", "recovered from hardware watchdog (IWDG) reset");
+    }
+    LOG_INFO("app", "pr0=esp-net, pr1=app-loop (2 procs, zero built-in applets)");
     LOG_INFO("app", "USART3 rx: %s",
              g_esp_uart.strategy() == EspUart::RxStrategy::Dma
                  ? "DMA (burst-end interrupt)" : "byte interrupt");
@@ -341,31 +357,12 @@ int main()
         g_ram_paint_top = top;
     }
     g_min_free_ram = measure_min_free_ram_bytes();
+    iwdg_init_8s();
 
     OS::run();   // never returns
 }
 
 namespace OS {
-
-    template <>
-    OS_PROCESS void TProcTick::exec()
-    {
-        for (;;)
-        {
-            sleep(500);
-            tick_event.signal();
-        }
-    }
-
-    template <>
-    OS_PROCESS void TProcBlink::exec()
-    {
-        for (;;)
-        {
-            tick_event.wait();
-            g_blink_heartbeat.tick();
-        }
-    }
 
     template <>
     OS_PROCESS void TProcEsp::exec()
@@ -377,10 +374,15 @@ namespace OS {
     OS_PROCESS void TProcApp::exec()
     {
         g_led_web.set(false);
+        kernel::event_loop().timer_add(
+            500u, true,
+            [](void*) { g_led_heartbeat.set(!g_led_heartbeat.on()); },
+            nullptr);
         kernel::load_autostart();
 
         for (;;)
         {
+            iwdg_kick();
             kernel::poll_uart_loader();
             g_esp_net.drain_events(kernel::net_mux());
             const uint32_t wait_ms = kernel::event_loop().step();

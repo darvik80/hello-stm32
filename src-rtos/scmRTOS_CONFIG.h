@@ -25,10 +25,10 @@ typedef uint_fast32_t tick_count_t;
 
 //------------------------------------------------------------------------------
 //
-//    Number of user processes. Microkernel declares four (pr0 .. pr3).
+//    Number of user processes. Microkernel declares two (pr0 = esp, pr1 = app).
 //    Must be less than 31.
 //
-#define  scmRTOS_PROCESS_COUNT                  4
+#define  scmRTOS_PROCESS_COUNT                  2
 
 //-----------------------------------------------------------------------------
 //

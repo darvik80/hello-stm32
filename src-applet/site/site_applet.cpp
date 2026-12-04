@@ -16,13 +16,16 @@
 #include "kernel/kernel_api.h"
 #include "web/file_name.h"
 #include "web/static_files.h"
+#include "web/assets/not_found_page.h"
 
 namespace {
 
-constexpr char   kSiteDir[]  = "site/";
-constexpr char   kGzSuffix[] = ".gz";
-constexpr char   kHomePage[] = "index.html";
-constexpr size_t kPathCap    = 64;
+constexpr char   kSiteDir[]   = "site/";
+constexpr char   kGzSuffix[]  = ".gz";
+constexpr char   kHomePage[]  = "index.html";
+constexpr char   k404Raw[]    = "site/404.html";
+constexpr char   k404Gz[]     = "site/404.html.gz";
+constexpr size_t kPathCap     = 64;
 
 const KernelApi* g_k       = nullptr;
 const HttpApi*   g_http    = nullptr;
@@ -59,7 +62,23 @@ HttpHeaderAction on_get(const HttpRequest* req, void*)
     } else if (g_k->fs->open_read(KERNEL_VOL_FLASH, gz, &size)) {
         encoding = "gzip";
     } else {
-        return HTTP_DECLINE;
+        // Serve custom /flash/site/404.html(.gz) if present, else built-in HTML 404.
+        if (g_k->fs->open_read(KERNEL_VOL_FLASH, k404Raw, &size)) {
+            HttpStreamSource src{nullptr, read_site_file};
+            g_http->respond_stream(req->conn, "404 Not Found", "text/html; charset=utf-8",
+                                   nullptr, size, &src);
+            g_k->fs->close_read(KERNEL_VOL_FLASH);
+        } else if (g_k->fs->open_read(KERNEL_VOL_FLASH, k404Gz, &size)) {
+            HttpStreamSource src{nullptr, read_site_file};
+            g_http->respond_stream(req->conn, "404 Not Found", "text/html; charset=utf-8",
+                                   "gzip", size, &src);
+            g_k->fs->close_read(KERNEL_VOL_FLASH);
+        } else {
+            g_http->respond(req->conn, "404 Not Found", "text/html; charset=utf-8",
+                            "gzip", reinterpret_cast<const char*>(not_found_page::data),
+                            not_found_page::size);
+        }
+        return HTTP_HANDLED;
     }
 
     HttpStreamSource src{nullptr, read_site_file};

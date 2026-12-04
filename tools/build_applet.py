@@ -90,7 +90,8 @@ def run(cmd: list[str]) -> None:
 # Firmware sources an applet compiles in besides the .cpp files of its own folder.
 # The http applet answers with the router and the 404 page that the firmware used to carry.
 EXTRA_SOURCES = {
-    "http": ["src-rtos/web/web_router.cpp", "src-rtos/web/assets/not_found_page.cpp"],
+    "http": ["src-rtos/web/web_router.cpp"],
+    "site": ["src-rtos/web/assets/not_found_page.cpp"],
     "coap": ["src-rtos/coap/coap_codec.cpp"],
     "mqtt": ["src-rtos/mqtt/mqtt_codec.cpp", "src-rtos/mqtt/mqtt_frame.cpp"],
 }

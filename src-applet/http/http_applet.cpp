@@ -409,20 +409,13 @@ void dispatch_headers(ConnSlot& c) noexcept
         }
     }
 
-    // 3. Unhandled GET -> 404 HTML page; unhandled non-GET -> plain 404.
-    if (is_get) {
-        const WebRouter::Response r = WebRouter::dispatch(c.path, false, "", "", 0u,
-                                                          g_body_scratch, sizeof g_body_scratch);
-        const int sent = api_respond(c.sock, r.status, r.ctype, r.content_encoding, r.body, r.len);
-        log_outcome(c, sent ? "404" : "send failed");
-    } else {
-        char text[96];
-        applet_util::Text t(text, sizeof text);
-        t.add("no applet serves ").add(c.method).add(" ").add(c.path).add("\n");
-        const int sent = api_respond(c.sock, "404 Not Found", "text/plain; charset=utf-8",
-                                     nullptr, text, static_cast<uint32_t>(t.size()));
-        log_outcome(c, sent ? "404 (no applet)" : "send failed");
-    }
+    // 3. Unhandled request -> minimal plain-text 404 (HTML 404 belongs to `site`).
+    char text[96];
+    applet_util::Text t(text, sizeof text);
+    t.add("404 Not Found: ").add(c.method).add(" ").add(c.path).add("\n");
+    const int sent = api_respond(c.sock, "404 Not Found", "text/plain; charset=utf-8",
+                                 nullptr, text, static_cast<uint32_t>(t.size()));
+    log_outcome(c, sent ? "404" : "send failed");
 }
 
 void feed_body(ConnSlot& c, const uint8_t* data, uint32_t len) noexcept

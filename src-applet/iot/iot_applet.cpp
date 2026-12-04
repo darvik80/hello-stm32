@@ -470,6 +470,50 @@ void apply_desired_apps(etl::string_view apps_obj) noexcept
     if (changed) report_apps();
 }
 
+constexpr char kIotCfgPath[] = "cfg/iot.json";
+
+void load_iot_cfg() noexcept
+{
+    if (!g_k || !g_k->fs || !g_k->fs->open_read || !g_k->fs->read_at || !g_k->fs->close_read) return;
+    uint32_t sz = 0;
+    if (!g_k->fs->open_read(KERNEL_VOL_FLASH, kIotCfgPath, &sz) || sz == 0 || sz >= 128u) {
+        if (sz > 0) g_k->fs->close_read(KERNEL_VOL_FLASH);
+        return;
+    }
+    char buf[128]{};
+    const int n = g_k->fs->read_at(KERNEL_VOL_FLASH, 0, reinterpret_cast<uint8_t*>(buf), sz);
+    g_k->fs->close_read(KERNEL_VOL_FLASH);
+    if (n <= 0) return;
+
+    const etl::string_view sv(buf, static_cast<size_t>(n));
+    bool en = false;
+    if (json_get_bool(sv, "logsEnabled", en)) g_iot.logs_enabled = en;
+    etl::string_view lv_sv;
+    KernelLogLevel lv = KERNEL_LOG_INFO;
+    if (json_get_string(sv, "logLevel", lv_sv) && parse_log_level(lv_sv, lv)) {
+        g_iot.log_level = lv;
+        if (g_k->log && g_k->log->set_level) g_k->log->set_level(lv);
+    }
+}
+
+void save_iot_cfg() noexcept
+{
+    if (!g_k || !g_k->fs || !g_k->fs->write_begin || !g_k->fs->write_chunk || !g_k->fs->write_end) return;
+    char buf[96];
+    StrBuf sb{buf, sizeof buf};
+    sb.puts("{\"logsEnabled\":");
+    sb.puts(g_iot.logs_enabled ? "true" : "false");
+    sb.puts(",\"logLevel\":");
+    sb.put_json_str(log_level_name(g_iot.log_level));
+    sb.put('}');
+    if (!g_k->fs->write_begin(KERNEL_VOL_FLASH, kIotCfgPath)) return;
+    const int ok = g_k->fs->write_chunk(KERNEL_VOL_FLASH,
+                                        reinterpret_cast<const uint8_t*>(sb.data),
+                                        static_cast<uint32_t>(sb.len));
+    if (ok) g_k->fs->write_end(KERNEL_VOL_FLASH);
+    else if (g_k->fs->write_abort) g_k->fs->write_abort(KERNEL_VOL_FLASH);
+}
+
 void handle_desired_object(etl::string_view obj) noexcept
 {
     bool log_changed = false;
@@ -485,7 +529,10 @@ void handle_desired_object(etl::string_view obj) noexcept
         if (g_k && g_k->log && g_k->log->set_level) g_k->log->set_level(lv);
         log_changed = true;
     }
-    if (log_changed) report_log_config();
+    if (log_changed) {
+        save_iot_cfg();
+        report_log_config();
+    }
 
     etl::string_view apps_raw;
     if (json_find_raw(obj, "apps", apps_raw)) {
@@ -558,7 +605,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         static const char kCatalog[] =
             "{\"methods\":["
             "{\"name\":\"reboot\",\"label\":\"Reboot\",\"params\":[{\"name\":\"delayMs\",\"type\":\"number\",\"default\":500}]},"
-            "{\"name\":\"app\",\"label\":\"Applet control\",\"params\":[{\"name\":\"action\",\"type\":\"string\",\"default\":\"status\"},{\"name\":\"name\",\"type\":\"string\"}]},"
+            "{\"name\":\"applet\",\"label\":\"Applets\",\"params\":[{\"name\":\"action\",\"type\":\"string\",\"default\":\"list\"},{\"name\":\"name\",\"type\":\"string\"}]},"
+            "{\"name\":\"applet-config\",\"label\":\"Applet config\",\"params\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"autostart\",\"type\":\"boolean\"}]},"
             "{\"name\":\"led\",\"label\":\"Board LED\",\"params\":[{\"name\":\"on\",\"type\":\"boolean\"}]}"
             "]}";
         send_rpc_reply(req_id, 0, "ok", etl::string_view(kCatalog));
@@ -594,12 +642,40 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         return;
     }
 
-    if (method == "app") {
-        etl::string_view action("status");
+    if (method == "applet" || method == "app") {
+        etl::string_view action(method == "applet" ? "list" : "status");
         (void)json_get_string(params, "action", action);
 
-        char data[200];
+        char data[420];
         StrBuf sb{data, sizeof data};
+        if (action == "list") {
+            sb.puts("{\"applets\":[");
+            const uint32_t n = (g_k && g_k->applet && g_k->applet->count) ? g_k->applet->count() : 0u;
+            bool first = true;
+            for (uint32_t i = 0; i < n; ++i) {
+                KernelAppletStatus st{};
+                if (!g_k->applet->info(i, &st) || !st.name) continue;
+                const char* s = "stopped";
+                if (st.state == KERNEL_APP_RUNNING) s = "running";
+                else if (st.state == KERNEL_APP_FAILED) s = "failed";
+                else if (st.state == KERNEL_APP_MISSING) s = "missing";
+                if (!first) sb.put(',');
+                first = false;
+                sb.puts("{\"name\":");
+                sb.put_json_str(st.name);
+                sb.puts(",\"state\":");
+                sb.put_json_str(s);
+                sb.puts(",\"ram\":");
+                sb.put_u64(st.mem_bytes);
+                sb.puts(",\"refs\":");
+                sb.put_u64(st.refcount);
+                sb.put('}');
+            }
+            sb.puts("]}");
+            send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
+            return;
+        }
+
         if (action == "status") {
             sb.puts("{\"apps\":");
             format_apps_object(sb);
@@ -608,8 +684,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
-        if (action != "start" && action != "stop") {
-            send_rpc_reply(req_id, 400, "invalid action (use start|stop|status)");
+        if (action != "start" && action != "stop" && action != "restart" && action != "remove") {
+            send_rpc_reply(req_id, 400, "invalid action (use list|status|start|stop|restart|remove)");
             return;
         }
 
@@ -622,14 +698,41 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         std::memcpy(name, name_sv.data(), name_sv.size());
         name[name_sv.size()] = '\0';
 
-        if (action == "stop" && std::strcmp(name, "iot") == 0) {
+        if ((action == "stop" || action == "restart" || action == "remove") && std::strcmp(name, "iot") == 0) {
             send_rpc_reply(req_id, 409, "cannot stop iot via iot rpc");
             return;
         }
 
+        if (action == "remove") {
+            if (g_k->applet->state(name) == KERNEL_APP_RUNNING) {
+                send_rpc_reply(req_id, 409, "stop applet before remove");
+                return;
+            }
+            char path[32];
+            StrBuf pb{path, sizeof path};
+            pb.puts("apps/");
+            pb.puts(name);
+            pb.puts(".app");
+            if (!g_k->fs || !g_k->fs->remove || !g_k->fs->remove(KERNEL_VOL_FLASH, pb.data)) {
+                send_rpc_reply(req_id, 404, "remove failed");
+                return;
+            }
+            send_rpc_reply(req_id, 0, "ok");
+            return;
+        }
+
         char err[48] = {};
-        const int ok = (action == "start") ? g_k->applet->load(name, err, sizeof err)
-                                           : g_k->applet->unload(name, err, sizeof err);
+        int ok = 0;
+        if (action == "start") {
+            ok = g_k->applet->load(name, err, sizeof err);
+        } else if (action == "stop") {
+            ok = g_k->applet->unload(name, err, sizeof err);
+        } else { // restart
+            if (g_k->applet->state(name) == KERNEL_APP_RUNNING) {
+                (void)g_k->applet->unload(name, err, sizeof err);
+            }
+            ok = g_k->applet->load(name, err, sizeof err);
+        }
         if (!ok) {
             send_rpc_reply(req_id, 409, err[0] ? err : "failed");
             return;
@@ -639,6 +742,16 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         format_apps_object(sb);
         sb.put('}');
         publish_attributes(sb.data, sb.len);
+        send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
+        return;
+    }
+
+    if (method == "applet-config") {
+        char data[160];
+        StrBuf sb{data, sizeof data};
+        sb.puts("{\"autostart\":");
+        format_apps_object(sb);
+        sb.put('}');
         send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
         return;
     }
@@ -994,6 +1107,8 @@ int iot_init(const KernelApi* kernel) noexcept
         g_mqtt = static_cast<const MqttApiV1*>(g_k->applet->get_function("mqtt", MQTT_API_V1_NAME));
         if (!g_mqtt || g_mqtt->version < 1u) return -3;
     }
+
+    load_iot_cfg();
 
     if (g_k->log && g_k->log->set_sink) {
         g_k->log->set_sink(on_kernel_log, g_iot.log_level, nullptr);

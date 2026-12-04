@@ -161,10 +161,11 @@ WebRouter::Response WebRouter::dispatch(const char* path, bool led_now, const ch
                                         char* scratch, uint16_t scratch_cap)
 {
     const Route* route = find_route(path);
-    if (!route)
-        return { Action::None, kNotFound, kHtmlType,
-                 reinterpret_cast<const char*>(not_found_page::data),
-                 static_cast<uint32_t>(not_found_page::size), kGzip };
+    if (!route) {
+        static constexpr char kPlain404[] = "404 Not Found\n";
+        return { Action::None, kNotFound, kTextType, kPlain404,
+                 static_cast<uint32_t>(sizeof kPlain404) - 1, nullptr };
+    }
 
     switch (route->target)
     {

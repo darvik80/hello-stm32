@@ -142,7 +142,6 @@ add_executable(hello_rtos
   src-rtos/kernel/kernel_crypto.cpp
   src-rtos/kernel/kernel_runtime.cpp
   src-rtos/service/led_service.cpp
-  src-rtos/service/blink_service.cpp
   ${SCMRTOS_DIR}/core/os_kernel.cpp
   ${SCMRTOS_DIR}/core/os_services.cpp
   ${SCMRTOS_DIR}/core/usrlib.cpp

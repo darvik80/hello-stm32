@@ -157,20 +157,18 @@ TEST_CASE("ip route answers plain text")
     CHECK(r.len == 8);
 }
 
-TEST_CASE("paths the router does not own serve the built-in 404 page and never touch the indicator")
+TEST_CASE("paths the router does not own serve plain 404 and never touch the indicator")
 {
-    // "/" and the site files are not routed here: without storage they are 404 too.
+    // "/" and the site files are not routed here: HTML 404 is owned by the `site` applet.
     for (const char* path : { "", "/", "/nope", "/led", "/api/led", "/api", "/CAT", "/cat/",
                               "/cat.jpg", "/favicon.ico", "/favicon.ico?x=1", "/index.html",
                               "/led/toggle/", "//" }) {
         CAPTURE(path);
         const WebRouter::Response r = route(path, true);
         CHECK(std::strcmp(r.status, "404 Not Found") == 0);
-        CHECK(std::strcmp(r.ctype, "text/html; charset=utf-8") == 0);
-        CHECK(r.body == reinterpret_cast<const char*>(not_found_page::data));
-        CHECK(r.len == not_found_page::size);
-        CHECK(is_gzip_html(r.body, r.len));
-        CHECK(std::strcmp(r.content_encoding, "gzip") == 0);
+        CHECK(std::strcmp(r.ctype, "text/plain; charset=utf-8") == 0);
+        CHECK(r.content_encoding == nullptr);
+        CHECK(r.len > 0);
         CHECK(r.action == Action::None);
         CHECK(WebRouter::apply(r.action, true) == true);
     }

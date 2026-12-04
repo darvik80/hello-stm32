@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" width="920" height="500" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <rect width="920" height="500" rx="12" fill="#f8fafc"/>
+
+  <!-- Layer 1: Applets -->
+  <rect x="20" y="18" width="880" height="170" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="36" y="42" font-size="13" font-weight="700" fill="#1e3a8a">ДИНАМИЧЕСКИЕ АППЛЕТЫ В SRAM (/flash/apps/*.app · ABI 4 · -nostdlib + ETL)</text>
+
+  <!-- Web applets -->
+  <rect x="40" y="56" width="135" height="44" rx="7" fill="#ffffff" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="107" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">site.app</text>
+  <text x="107" y="91" text-anchor="middle" font-size="10.5" fill="#475569">статика /flash/site</text>
+
+  <rect x="195" y="56" width="145" height="44" rx="7" fill="#ffffff" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="267" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">store.app</text>
+  <text x="267" y="91" text-anchor="middle" font-size="10.5" fill="#475569">PUT /flash, /fs</text>
+
+  <rect x="100" y="128" width="180" height="46" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="190" y="148" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">http.app</text>
+  <text x="190" y="164" text-anchor="middle" font-size="10.5" fill="#1d4ed8">export: http.v1 · HTTP/1.1</text>
+
+  <line x1="125" y1="100" x2="160" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+  <line x1="250" y1="100" x2="220" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+
+  <!-- IoT applets -->
+  <rect x="530" y="56" width="220" height="44" rx="7" fill="#ffffff" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="640" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">iot.app</text>
+  <text x="640" y="91" text-anchor="middle" font-size="10.5" fill="#475569">Cogitor IoT v1 · telemetry · RPC · logs</text>
+
+  <rect x="440" y="128" width="190" height="46" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="535" y="148" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">coap.app</text>
+  <text x="535" y="164" text-anchor="middle" font-size="10.5" fill="#1d4ed8">export: coap.v1 · UDP / DTLS</text>
+
+  <rect x="660" y="128" width="190" height="46" rx="7" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5,3"/>
+  <text x="755" y="148" text-anchor="middle" font-size="13" font-weight="600" fill="#334155">mqtt.app</text>
+  <text x="755" y="164" text-anchor="middle" font-size="10.5" fill="#64748b">export: mqtt.v1 · TCP / TLS</text>
+
+  <line x1="595" y1="100" x2="555" y2="128" stroke="#2563eb" stroke-width="1.4" marker-end="url(#arr-blue)"/>
+  <line x1="685" y1="100" x2="725" y2="128" stroke="#64748b" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+
+  <!-- ABI 4 Bus -->
+  <rect x="20" y="204" width="880" height="40" rx="8" fill="#1e293b"/>
+  <text x="460" y="229" text-anchor="middle" font-size="13" font-weight="700" fill="#f8fafc">
+    KernelApi (ABI 4):   sys  ·  loop  ·  log  ·  hw  ·  config  ·  fs  ·  net  ·  crypto  ·  applet
+  </text>
+
+  <line x1="190" y1="174" x2="190" y2="204" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="535" y1="174" x2="535" y2="204" stroke="#475569" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="755" y1="174" x2="755" y2="204" stroke="#475569" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+
+  <!-- Layer 2: Microkernel -->
+  <rect x="20" y="260" width="880" height="142" rx="10" fill="#f0fdf4" stroke="#86efac" stroke-width="1.5"/>
+  <text x="36" y="284" font-size="13" font-weight="700" fill="#14532d">МИКРОЯДРО hello_rtos (106 КБ Flash · 2 процесса scmRTOS · 0 встроенных апплетов)</text>
+
+  <rect x="36" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="136" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">TProcApp (pr1, 5 КБ)</text>
+  <text x="136" y="336" text-anchor="middle" font-size="11" fill="#334155">EventLoop · IWDG · PD12</text>
+  <text x="136" y="352" text-anchor="middle" font-size="11" fill="#334155">ModuleLoader (reloc, refcount)</text>
+  <text x="136" y="368" text-anchor="middle" font-size="11" fill="#334155">UartLoader (USART2 + SWD)</text>
+
+  <rect x="252" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="352" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">TProcEsp (pr0, 2 КБ)</text>
+  <text x="352" y="336" text-anchor="middle" font-size="11" fill="#334155">NetMux (до 5 сокетов)</text>
+  <text x="352" y="352" text-anchor="middle" font-size="11" fill="#334155">EspAtNetDriver (AT + IPD)</text>
+  <text x="352" y="368" text-anchor="middle" font-size="11" fill="#334155">EspUart (USART3 DMA RX)</text>
+
+  <rect x="468" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="568" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">KernelCrypto</text>
+  <text x="568" y="336" text-anchor="middle" font-size="11" fill="#334155">mbedTLS 3.6.8 (CCMRAM)</text>
+  <text x="568" y="352" text-anchor="middle" font-size="11" fill="#334155">TLS / DTLS 1.2 PSK</text>
+  <text x="568" y="368" text-anchor="middle" font-size="11" fill="#334155">HW RNG · SHA256 · AES-CCM</text>
+
+  <rect x="684" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
+  <text x="784" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Storage &amp; System</text>
+  <text x="784" y="336" text-anchor="middle" font-size="11" fill="#334155">LittleFS /flash (W25Q16)</text>
+  <text x="784" y="352" text-anchor="middle" font-size="11" fill="#334155">LittleFS /fs (microSD)</text>
+  <text x="784" y="368" text-anchor="middle" font-size="11" fill="#334155">IWDG (8 с) · FlashConfig</text>
+
+  <!-- Layer 3: Hardware -->
+  <rect x="20" y="418" width="880" height="64" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="36" y="440" font-size="12" font-weight="700" fill="#334155">ЖЕЛЕЗО · STM32F407VET6 (168 МГц, 512 КБ Flash, 128 КБ SRAM, 64 КБ CCMRAM)</text>
+  <text x="36" y="464" font-size="11.5" fill="#475569">
+    USART3 → ESP32-C3 (Wi-Fi)   |   SPI1 → W25Q16 (2 МБ)   |   SDIO → microSD   |   USART2 / SWD → консоль и загрузчик   |   LED PA1 / PD12
+  </text>
+</svg>
