@@ -18,6 +18,7 @@
 #include "mbedtls/error.h"
 #include "mbedtls/memory_buffer_alloc.h"
 
+#include "board/board.h"
 #include "tls/mbedtls_port.h"
 
 namespace {
@@ -25,7 +26,7 @@ namespace {
 // One DTLS client session: ssl buffers (2 x 1 KiB), handshake state, CCM
 // contexts and the flight list. Measured with the platform config; 20 KiB leaves
 // headroom for retransmission flights.
-alignas(8) uint8_t g_tls_pool[20u * 1024u];
+CCMRAM_BSS alignas(8) uint8_t g_tls_pool[20u * 1024u];
 bool               g_pool_ready = false;
 bool               g_rng_ready  = false;
 

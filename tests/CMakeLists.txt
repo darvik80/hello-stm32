@@ -43,13 +43,23 @@ add_executable(host_tests
   applet_format_test.cpp
   applet_arena_test.cpp
   applet_link_test.cpp
-  applet_site_test.cpp
-  applet_store_test.cpp
-  applet_http_test.cpp
+  mod_http.cpp
+  mod_site.cpp
+  mod_store.cpp
+  applet_v4_web_test.cpp
+  kernel_event_loop_test.cpp
+  kernel_module_loader_test.cpp
+  kernel_uart_loader_test.cpp
+  kernel_net_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
   ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c
   ${FIRMWARE_ROOT}/src-rtos/storage/lfs_volume.cpp
+  ${FIRMWARE_ROOT}/src-rtos/kernel/event_loop.cpp
+  ${FIRMWARE_ROOT}/src-rtos/kernel/module_loader.cpp
+  ${FIRMWARE_ROOT}/src-rtos/kernel/uart_loader.cpp
+  ${FIRMWARE_ROOT}/src-rtos/kernel/net_mux.cpp
+  ${FIRMWARE_ROOT}/src-rtos/kernel/net_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at.cpp
   ${FIRMWARE_ROOT}/src-rtos/esp-at/esp_at_ipd.cpp
   ${FIRMWARE_ROOT}/src-rtos/web/web_router.cpp

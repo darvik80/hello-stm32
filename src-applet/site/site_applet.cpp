@@ -1,56 +1,48 @@
 /**
  * @file site_applet.cpp
- * @brief Applet "site": serves the web site from /flash/site/.
+ * @brief Applet "site" (ABI 4): serves static web site files from /flash/site/.
  *
- * GET /          -> site/index.html
- * GET /<name>    -> site/<name>, else site/<name>.gz (sent with Content-Encoding: gzip)
- *
- * Anything it does not find is left to the core, which answers the 404 page.
+ * Depends on the `http` applet (via `http.v1`) and the kernel's `fs` API.
+ *   GET /          -> site/index.html (or .gz)
+ *   GET /<name>    -> site/<name> (or .gz)
+ * Missing files return HTTP_DECLINE so `http` answers its 404 page.
  */
 
 #include <cstdint>
 #include <cstring>
 
-#include "applet/applet_abi.h"
 #include "applet_util.h"
+#include "http/http_api.h"
+#include "kernel/kernel_api.h"
 #include "web/file_name.h"
 #include "web/static_files.h"
 
 namespace {
 
-constexpr char   kSiteDir[] = "site/";
+constexpr char   kSiteDir[]  = "site/";
 constexpr char   kGzSuffix[] = ".gz";
 constexpr char   kHomePage[] = "index.html";
-constexpr size_t kPathCap    = 64;   ///< Same limit as the on-board volume's path buffer.
+constexpr size_t kPathCap    = 64;
 
-/// File source callback: pulls bytes from the file the core has open.
-int read_site_file(void* ctx, uint32_t off, uint8_t* dst, uint32_t cap)
+const KernelApi* g_k       = nullptr;
+const HttpApi*   g_http    = nullptr;
+HttpHandlerId    g_handler = 0;
+
+int read_site_file(void*, uint32_t off, uint8_t* dst, uint32_t cap)
 {
-    const AppletHost* host = static_cast<const AppletHost*>(ctx);
-    return host->file_read(APPLET_VOL_FLASH, off, dst, cap);
+    return g_k->fs->read_at(KERNEL_VOL_FLASH, off, dst, cap);
 }
 
-bool is_get(const AppletRequest* req) noexcept
+HttpHeaderAction on_get(const HttpRequest* req, void*)
 {
-    return req->method && std::strcmp(req->method, "GET") == 0;
-}
+    if (!req || !req->path || req->path[0] != '/') return HTTP_DECLINE;
 
-int claims(const AppletRequest* req)
-{
-    return (is_get(req) && req->path && req->path[0] == '/') ? 1 : 0;
-}
-
-int handle(const AppletHost* host, const AppletRequest* req)
-{
-    const char* url = req->path;
-    const char* rel = (url[1] == '\0') ? kHomePage : url + 1;
-    if (!valid_file_name(rel))
-        return 0;
+    const char* rel = (req->path[1] == '\0') ? kHomePage : req->path + 1;
+    if (!valid_file_name(rel)) return HTTP_DECLINE;
 
     const size_t rel_len = std::strlen(rel);
-    const size_t dir_len = sizeof kSiteDir - 1;
-    if (dir_len + rel_len + sizeof kGzSuffix >= kPathCap)
-        return 0;
+    const size_t dir_len = sizeof(kSiteDir) - 1;
+    if (dir_len + rel_len + sizeof(kGzSuffix) >= kPathCap) return HTTP_DECLINE;
 
     char raw[kPathCap];
     std::memcpy(raw, kSiteDir, dir_len);
@@ -62,35 +54,69 @@ int handle(const AppletHost* host, const AppletRequest* req)
 
     uint32_t    size     = 0;
     const char* encoding = nullptr;
-    if (host->file_open(APPLET_VOL_FLASH, raw, &size)) {
-        // A file stored as "<name>.gz" is gzip bytes, whatever its URL says.
+    if (g_k->fs->open_read(KERNEL_VOL_FLASH, raw, &size)) {
         encoding = static_files::has_gz_suffix(rel) ? "gzip" : nullptr;
-    } else if (host->file_open(APPLET_VOL_FLASH, gz, &size)) {
+    } else if (g_k->fs->open_read(KERNEL_VOL_FLASH, gz, &size)) {
         encoding = "gzip";
     } else {
-        return 0;
+        return HTTP_DECLINE;
     }
 
-    AppletFileSource src{};
-    src.ctx  = const_cast<AppletHost*>(host);
-    src.read = read_site_file;
+    HttpStreamSource src{nullptr, read_site_file};
+    const int sent = g_http->respond_stream(req->conn, "200 OK",
+                                            static_files::content_type_for(rel), encoding,
+                                            size, &src);
+    g_k->fs->close_read(KERNEL_VOL_FLASH);
 
-    const int sent = host->respond_file(req->conn_id, "200 OK",
-                                        static_files::content_type_for(rel), encoding,
-                                        size, &src);
-    host->file_close(APPLET_VOL_FLASH);
-
-    if (!sent) {
+    if (!sent && g_k->log && g_k->log->write) {
         char msg[96];
         applet_util::Text t(msg, sizeof msg);
         t.add("send failed: ").add(req->path);
-        host->log(msg);
+        g_k->log->write(KERNEL_LOG_WARN, "site", msg);
     }
-    return 1;
+    return HTTP_HANDLED;
+}
+
+const char* const kDeps[] = {"http"};
+
+int mod_init(const KernelApi* k)
+{
+    if (!k || !k->fs || !k->applet) return -1;
+    g_http = static_cast<const HttpApi*>(k->applet->get_function("http", HTTP_API_NAME));
+    if (!g_http) return -2;
+    g_k = k;
+
+    HttpHandler h{};
+    h.on_headers = on_get;
+    g_handler = g_http->register_handler("GET", "/", &h);
+    return g_handler > 0 ? 0 : -3;
+}
+
+void mod_deinit()
+{
+    if (g_http && g_handler > 0) {
+        g_http->unregister_handler(g_handler);
+        g_handler = 0;
+    }
+    g_http = nullptr;
+    g_k    = nullptr;
 }
 
 } // namespace
 
-// The core finds the entry table at the start of the image (section .applet_info).
+#ifndef APPLET_MODULE_SYMBOL
+#define APPLET_MODULE_SYMBOL applet_info
+#endif
+
+extern const AppletModule APPLET_MODULE_SYMBOL;
 __attribute__((used, section(".applet_info")))
-const AppletInfo applet_info = {APPLET_ABI, "site", claims, handle, nullptr, 0, nullptr, 0, nullptr};
+const AppletModule APPLET_MODULE_SYMBOL = {
+    KERNEL_ABI,
+    "site",
+    KERNEL_VERSION(1, 0, 0),
+    kDeps,
+    1,
+    mod_init,
+    mod_deinit,
+    nullptr,
+};

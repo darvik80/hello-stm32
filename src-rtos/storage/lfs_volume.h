@@ -111,6 +111,17 @@ public:
     /** @brief Close the stream and remove its temporary file. No-op without a stream. */
     void write_abort();
 
+    /** @brief Delete a file or empty directory. */
+    bool remove(const char* path);
+
+    /** @brief Inspect a file or directory. */
+    bool stat(const char* path, uint32_t& size, bool& is_dir);
+
+    /** @brief Iterate directory entries. Callback returns false to stop early. */
+    bool list_dir(const char* path,
+                  bool (*cb)(const char* name, uint32_t size, bool is_dir, void* ctx),
+                  void* ctx);
+
 private:
     static int bd_read(const lfs_config* c, lfs_block_t block, lfs_off_t off, void* buffer, lfs_size_t size);
     static int bd_prog(const lfs_config* c, lfs_block_t block, lfs_off_t off, const void* buffer, lfs_size_t size);

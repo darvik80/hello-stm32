@@ -4,6 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Place zero-initialized non-DMA static buffers in STM32F4 64 KiB CCMRAM.
+ * Never use on DMA targets or executable code (Cortex-M4 CCMRAM is CPU data only). */
+#if defined(__arm__)
+#define CCMRAM_BSS __attribute__((section(".ccmram")))
+#else
+#define CCMRAM_BSS
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,6 +21,8 @@ extern "C" {
 void board_init(void);
 
 void uart_write(const char *data, size_t len);
+size_t uart_read(uint8_t *dst, size_t cap);
+void uart_set_rx_wake(void (*cb)(void *ctx), void *ctx);
 
 /* Heap layout (retarget.c). The heap grows from heap_start_addr() up to
  * heap_limit_addr(); heap_break_addr() is the current top and heap_peak_addr()

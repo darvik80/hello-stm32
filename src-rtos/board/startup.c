@@ -8,6 +8,8 @@ extern unsigned long _sdata;
 extern unsigned long _edata;
 extern unsigned long _sbss;
 extern unsigned long _ebss;
+extern unsigned long _sccmram;
+extern unsigned long _eccmram;
 extern unsigned long _estack;
 extern unsigned long __ctors_start__;
 extern unsigned long __ctors_end__;
@@ -236,6 +238,9 @@ void Reset_Handler(void)
     *dst++ = *src++;
 
   for (dst = &_sbss; dst < &_ebss; )
+    *dst++ = 0;
+
+  for (dst = &_sccmram; dst < &_eccmram; )
     *dst++ = 0;
 
   for (unsigned long *ctor = &__ctors_start__; ctor < &__ctors_end__; )

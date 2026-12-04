@@ -43,12 +43,11 @@
 
 ### Апплеты (ABI 3)
 
-Апплеты компилируются без libc (`-mword-relocations`, `--emit-relocs`) с базой `0` и упаковываются в `.app`: заголовок `AppletHeader` (48 Б), тело образа, таблица `R_ARM_ABS32`-релокаций и CRC-32. При запуске загрузчик (`src-rtos/applet/applet_loader.*`) выделяет память в ограниченной куче (`__heap_end`, 32 КБ), применяет релокации и связывает импорты/экспорты между апплетами.
+Апплеты компилируются без libc (`-mword-relocations`, `--emit-relocs`) с базой `0` и упаковываются в `.app`: заголовок `AppletHeader` (48 Б), тело образа, таблица `R_ARM_ABS32`-релокаций и CRC-32. При запуске загрузчик (`src-rtos/applet/applet_loader.*`) выделяет память в ограниченной куче (`__heap_end`, 64 КБ в основной SRAM; буферы mbedTLS, LittleFS и драйвера ESP-AT вынесены в CCMRAM 64 КБ), применяет релокации и связывает импорты/экспорты между апплетами.
 
 * **`http`** — HTTP-сервер (встроен в прошивку, не останавливается). Вызывает `WebRouter` для встроенных API-маршрутов и передаёт остальные запросы активным апплетам через `host->dispatch()`.
 * **`store`** — загрузка файлов по `PUT /flash/...` с проверкой `UPLOAD_TOKEN` и форматирование тома (встроен в прошивку как резервная копия).
 * **`site`** — раздача статики и `.gz` из `/flash/site/` (хранится на флеше `/flash/apps/site.app`).
-* **`demolib` / `demouse`** — минимальный пример экспорта и импорта функций между двумя апплетами.
 
 ### Маршруты HTTP
 
@@ -77,7 +76,7 @@
 hello-stm32f4/
 ├── CMakeLists.txt              # сборка hello_rtos, апплетов, прошивка и провизионинг
 ├── CMakePresets.json           # пресеты stm32-debug / stm32-release
-├── ld/STM32F407VE.ld           # 512 КБ Flash (384 КБ код + сектор секретов), 128 КБ SRAM (32 КБ куча)
+├── ld/STM32F407VE.ld           # 512 КБ Flash (384 КБ код + сектор секретов), 128 КБ SRAM (64 КБ куча), 64 КБ CCMRAM
 ├── cmsis/                      # CMSIS Core + stm32f4xx.h
 ├── third_party/
 │   ├── scmrtos/                # scmRTOS 5.2.0 (Cortex-M4F GCC)
@@ -92,7 +91,6 @@ hello-stm32f4/
 │   ├── http/                   # апплет http (сервер)
 │   ├── store/                  # апплет store (PUT/форматирование)
 │   ├── site/                   # апплет site (статика с /flash/site/)
-│   ├── demolib/, demouse/      # пример экспорта/импорта
 ├── src-rtos/                   # прошивка hello_rtos
 │   ├── main.cpp                # процессы, метрики RAM/CPU, запуск http и iot
 │   ├── applet/                 # ABI, загрузчик, релокация, хост-API, builtin_apps.S

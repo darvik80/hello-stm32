@@ -25,8 +25,7 @@
 #include <scmRTOS.h>
 
 #include "driver/pin.h"
-#include "esp-at/esp_at_driver.h"
-#include "esp-at/esp_at_stream.h"
+#include "esp-at/esp_at_net_driver.h"
 #include "esp-at/esp_uart.h"
 #include "iot/iot_client.h"
 #include "iot/iot_config.h"
@@ -39,17 +38,18 @@
 #else
 #include "mqtt/mqtt_client.h"
 #endif
+#include "applet/applet_format.h"
 #include "board/device_secrets.h"
 #include "iot/iot_device_info.h"
 #include "iot/iot_json.h"
 #include "iot/iot_log_sink.h"
 #include "iot/iot_metrics.h"
 #include "iot/iot_ntp.h"
+#include "kernel/kernel_runtime.h"
+#include "kernel/net_byte_stream.h"
 #include "log.h"
 #include "service/blink_service.h"
 #include "service/led_service.h"
-#include "applet/applet_host.h"
-#include "applet/applet_loader.h"
 #include "cJSON.h"
 #include "storage/card_fs.h"
 #include "storage/flash_fs.h"
@@ -75,13 +75,13 @@ LedService   g_led_web("web-led", Pin(Pin::Port::A, 1), true);
 typedef OS::process<OS::pr0, 256>  TProcTick;
 typedef OS::process<OS::pr1, 384>  TProcBlink;
 typedef OS::process<OS::pr2, 2048> TProcEsp;
-typedef OS::process<OS::pr3, 3072> TProcHttp;
+typedef OS::process<OS::pr3, 4096> TProcApp;
 typedef OS::process<OS::pr4, 4096> TProcIot;
 
 TProcTick  ProcTick("tick-500ms");
 TProcBlink ProcBlink("heartbeat");
 TProcEsp   ProcEsp("esp-driver");
-TProcHttp  ProcHttp("http");
+TProcApp   ProcApp("app-loop");
 TProcIot   ProcIot("iot");
 
 //------------------------------------------------------------------------------
@@ -89,6 +89,7 @@ TProcIot   ProcIot("iot");
 //------------------------------------------------------------------------------
 OS::TEventFlag tick_event;
 OS::TEventFlag esp_rx_event;   ///< USART3 burst end (ISR) and client requests (driver wake-up)
+OS::TEventFlag app_event;      ///< Network events, UART loader RX, and EventLoop wake-up
 OS::TMutex     g_log_sink_mutex;
 
 namespace {
@@ -202,7 +203,7 @@ uint32_t process_stack_unused_bytes() noexcept
         (ProcTick.stack_slack() +
          ProcBlink.stack_slack() +
          ProcEsp.stack_slack() +
-         ProcHttp.stack_slack() +
+         ProcApp.stack_slack() +
          ProcIot.stack_slack()) * sizeof(stack_item_t));
 }
 
@@ -336,11 +337,9 @@ constexpr cogitor::iot::DeviceInfoData kDeviceInfo{};
 
 constexpr EspUart::RxStrategy kEspRxStrategy = EspUart::RxStrategy::Dma;
 EspUart                    g_esp_uart(kEspRxStrategy);
-EspAtDriver                g_esp_driver(g_esp_uart, esp_rx_event);
-EspAtHttpTransport         g_web_transport(g_esp_driver);
-applet::Loader             g_applets;   // applets run from /flash/apps/, see applet/applet_loader.h
+CCMRAM_BSS EspAtNetDriver  g_esp_net(g_esp_uart, esp_rx_event, app_event);
 #if IOT_TRANSPORT == IOT_TRANSPORT_COAP
-EspAtUdpStream             g_coap_stream(g_esp_driver);
+CCMRAM_BSS kernel::NetByteStream g_coap_stream(kernel::api(), KERNEL_PROTO_UDP);
 #if IOT_COAP_DTLS_VALUE
 // CoAPS: DTLS 1.2 PSK over the same UDP datagram link (identity/key per the platform rules).
 const cogitor::iot::IotConfig kIotCfg = cogitor::iot::make_iot_config();
@@ -353,7 +352,7 @@ CoapClient                 g_coap_client(g_coap_stream, rtos_now_ms);
 #endif
 cogitor::iot::IotCoapClient g_iot_client(g_coap_client, cogitor::iot::make_iot_config());
 #else
-EspAtMqttStream            g_mqtt_stream(g_esp_driver, cogitor::iot::kIotUseTls);
+CCMRAM_BSS kernel::NetByteStream g_mqtt_stream(kernel::api(), KERNEL_PROTO_TCP);
 MqttClient                 g_mqtt_client(g_mqtt_stream, rtos_now_ms);
 cogitor::iot::IotMqttClient g_iot_client(g_mqtt_client, cogitor::iot::make_iot_config());
 #endif
@@ -388,12 +387,36 @@ void report_log_config()
 }
 
 /// Reported attribute "apps" (the same JSON the "app" RPC returns).
+/// Execute a short callback on TProcApp's EventLoop thread so ModuleLoader and applets
+/// stay strictly single-threaded while TProcIot still runs on its own task (Phase 4).
+template <typename Fn>
+void run_on_app_loop(Fn&& fn)
+{
+    struct SyncCall {
+        Fn*            fn;
+        OS::TEventFlag done;
+    } call{&fn, {}};
+
+    kernel::event_loop().post(
+        [](void* ctx) {
+            auto* c = static_cast<SyncCall*>(ctx);
+            (*c->fn)();
+            c->done.signal();
+        },
+        &call);
+    call.done.wait();
+}
+
+/// Reported attribute "apps" (the same JSON the "app" RPC returns).
 void report_apps()
 {
-    char buf[128];
-    if (g_applets.status_json(buf, sizeof buf)) {
-        g_iot_client.publish_attributes(etl::string_view(buf));
-    }
+    char apps[128];
+    size_t n = 0;
+    run_on_app_loop([&] { n = kernel::format_apps_json(apps, sizeof apps); });
+    if (n == 0) return;
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "{\"apps\":%s}", apps);
+    g_iot_client.publish_attributes(etl::string_view(buf));
 }
 
 /// Copy an applet name from an RPC or attribute string into a NUL-terminated buffer.
@@ -407,9 +430,6 @@ bool copy_applet_name(etl::string_view in, char* out, size_t cap) noexcept
 
 /**
  * @brief Desired attribute "apps": {"site":"running","store":"stopped"}.
- *
- * Each name is any applet on flash, not a fixed list. Only the names present are
- * changed. A change is saved to flash and reported back.
  */
 void apply_desired_apps(etl::string_view obj)
 {
@@ -423,35 +443,34 @@ void apply_desired_apps(etl::string_view obj)
     }
 
     bool changed = false;
-    const cJSON* item = nullptr;
-    cJSON_ArrayForEach(item, apps) {
-        if (!item->string || !cJSON_IsString(item) || !item->valuestring) continue;
-        const char* name = item->string;
-        if (!applet::Loader::valid_name(name)) continue;
+    run_on_app_loop([&] {
+        const KernelAppletApi* app = kernel::api()->applet;
+        const cJSON* item = nullptr;
+        cJSON_ArrayForEach(item, apps) {
+            if (!item->string || !cJSON_IsString(item) || !item->valuestring) continue;
+            const char* name = item->string;
+            if (!applet::valid_applet_name(name)) continue;
 
-        const etl::string_view want(item->valuestring);
-        const bool running = g_applets.state(name) == applet::SlotState::Running;
-        char err[48];
-        if (want == "running" && !running) {
-            if (g_applets.start(name, err, sizeof err)) changed = true;
-            else LOG_WARN("iot", "desired apps: %s not started: %s", name, err);
-        } else if (want == "stopped" && running) {
-            if (g_applets.stop(name, err, sizeof err)) changed = true;
-            else LOG_WARN("iot", "desired apps: %s not stopped: %s", name, err);
+            const etl::string_view want(item->valuestring);
+            const bool running = app->state(name) == KERNEL_APP_RUNNING;
+            char err[48];
+            if (want == "running" && !running) {
+                if (app->load(name, err, sizeof err)) changed = true;
+                else LOG_WARN("iot", "desired apps: %s not started: %s", name, err);
+            } else if (want == "stopped" && running) {
+                if (app->unload(name, err, sizeof err)) changed = true;
+                else LOG_WARN("iot", "desired apps: %s not stopped: %s", name, err);
+            }
         }
-    }
+        if (changed) kernel::save_autostart();
+    });
     cJSON_Delete(root);
 
-    if (changed) {
-        g_applets.save_autostart();
-        report_apps();
-    }
+    if (changed) report_apps();
 }
 
 /**
  * @brief RPC "app": action=start|stop|status, name=<applet> (the file apps/<name>.app).
- *
- * Replies with the status JSON. start/stop persist the running set to flash.
  */
 void on_app_rpc(cogitor::iot::IotClient& iot,
                 etl::string_view request_id,
@@ -463,12 +482,16 @@ void on_app_rpc(cogitor::iot::IotClient& iot,
     params.get("action", action);
     params.get("name", name_sv);
 
-    char buf[128];
+    char apps[128];
+    char buf[160];
     if (action == "status") {
-        if (!g_applets.status_json(buf, sizeof buf)) {
+        size_t n = 0;
+        run_on_app_loop([&] { n = kernel::format_apps_json(apps, sizeof apps); });
+        if (n == 0) {
             iot.respond_rpc(request_id, 500, "status too long");
             return;
         }
+        std::snprintf(buf, sizeof buf, "{\"apps\":%s}", apps);
         iot.respond_rpc(request_id, 0, "ok", etl::string_view(buf));
         return;
     }
@@ -479,25 +502,34 @@ void on_app_rpc(cogitor::iot::IotClient& iot,
     }
 
     char name[APPLET_NAME_CAP];
-    if (!copy_applet_name(name_sv, name, sizeof name) || !applet::Loader::valid_name(name)) {
+    if (!copy_applet_name(name_sv, name, sizeof name) || !applet::valid_applet_name(name)) {
         iot.respond_rpc(request_id, 400, "invalid applet name (a-z, 0-9, _; the file apps/<name>.app)");
         return;
     }
 
-    char err[48];
-    const bool ok = (action == "start") ? g_applets.start(name, err, sizeof err)
-                                        : g_applets.stop(name, err, sizeof err);
+    char err[48] = {};
+    bool ok = false;
+    size_t n = 0;
+    run_on_app_loop([&] {
+        const KernelAppletApi* app = kernel::api()->applet;
+        ok = (action == "start") ? (app->load(name, err, sizeof err) != 0)
+                                 : (app->unload(name, err, sizeof err) != 0);
+        if (ok) {
+            kernel::save_autostart();
+            n = kernel::format_apps_json(apps, sizeof apps);
+        }
+    });
     if (!ok) {
         iot.respond_rpc(request_id, 409, err);
         return;
     }
 
-    g_applets.save_autostart();
-    report_apps();
-    if (!g_applets.status_json(buf, sizeof buf)) {
+    if (n == 0) {
         iot.respond_rpc(request_id, 500, "status too long");
         return;
     }
+    std::snprintf(buf, sizeof buf, "{\"apps\":%s}", apps);
+    g_iot_client.publish_attributes(etl::string_view(buf));
     iot.respond_rpc(request_id, 0, "ok", etl::string_view(buf));
 }
 
@@ -654,8 +686,9 @@ int main()
     }
     apply_log_config(g_device_cfg);
 
-    LOG_INFO("app", "scmRTOS demo on STM32F407VET6 @ 168 MHz");
-    LOG_INFO("app", "pr0=ticker, pr1=PD12 blink, pr2=esp-driver, pr3=http, pr4=iot");
+    LOG_INFO("app", "scmRTOS microkernel (ABI %u) on STM32F407VET6 @ 168 MHz",
+             static_cast<unsigned>(KERNEL_ABI));
+    LOG_INFO("app", "pr0=ticker, pr1=PD12 blink, pr2=esp-net, pr3=app-loop, pr4=iot");
     LOG_INFO("app", "USART3 rx: %s (logs=%s/%s, src=%s)",
              g_esp_uart.strategy() == EspUart::RxStrategy::Dma
                  ? "DMA (burst-end interrupt)" : "byte interrupt",
@@ -666,7 +699,52 @@ int main()
     probe_w25q16();
     probe_card_fs();
     probe_flash_fs();
-    applet_host::bind(g_web_transport, g_led_web, g_applets);
+
+    kernel::BoardCallbacks kcb{};
+    kcb.reboot        = [](uint32_t delay_ms) { OS::sleep(delay_ms); NVIC_SystemReset(); };
+    kcb.metrics       = [](KernelMetrics* out) {
+        out->uptime_s           = rtos_now_ms() / 1000u;
+        out->cpu_permille       = g_cpu_permille;
+        out->free_ram_bytes     = measure_free_ram_bytes();
+        out->min_free_ram_bytes = g_min_free_ram;
+        out->total_ram_bytes    = kTotalSramBytes;
+        out->flash_used_bytes   = measure_flash_used_bytes();
+        out->flash_total_bytes  = measure_flash_total_bytes();
+    };
+    kcb.wifi_ssid     = []() -> const char* { return kSecrets.wifi_ssid; };
+    kcb.wifi_pass     = []() -> const char* { return kSecrets.wifi_pass; };
+    kcb.upload_token  = []() -> const char* {
+#ifdef WEB_UPLOAD_TOKEN
+        return WEB_UPLOAD_TOKEN;
+#else
+        return "";
+#endif
+    };
+    kcb.iot_host      = []() -> const char* { return kSecrets.iot_host; };
+    kcb.iot_port      = []() -> uint16_t {
+        return (IOT_TRANSPORT == IOT_TRANSPORT_COAP)
+                   ? static_cast<uint16_t>(IOT_COAP_PORT_VALUE)
+                   : static_cast<uint16_t>(IOT_PORT_VALUE);
+    };
+    kcb.iot_product   = []() -> const char* { return kSecrets.iot_product; };
+    kcb.iot_device    = []() -> const char* { return kSecrets.iot_device; };
+    kcb.iot_token     = []() -> const char* { return kSecrets.iot_token; };
+    kcb.iot_transport = []() -> KernelIotTransport {
+        return (IOT_TRANSPORT == IOT_TRANSPORT_COAP) ? KERNEL_IOT_COAP : KERNEL_IOT_MQTT;
+    };
+    kcb.iot_dtls      = []() -> int { return IOT_COAP_DTLS_VALUE ? 1 : 0; };
+    kcb.web_led       = &g_led_web;
+    kcb.app_wake      = &app_event;
+    kernel::init_runtime(kcb, g_esp_net);
+
+    g_esp_net.set_wifi_creds(kWifiSsid, kWifiPass);
+    g_esp_net.set_link_cb(
+        [](const char* ip, void*) {
+            kernel::event_loop().post(
+                [](void* p) { kernel::event_loop().emit(KERNEL_EVT_NET_UP, p); },
+                const_cast<char*>(ip));
+        },
+        nullptr);
 
     // Mark the free SRAM below main's frame for ISR stack-depth tracking. main() never
     // returns, so its frame (above the current SP) stays put. Interrupts are masked and
@@ -684,35 +762,6 @@ int main()
     g_min_free_ram = measure_min_free_ram_bytes();
 
     OS::run();   // never returns
-}
-
-//------------------------------------------------------------------------------
-/// The HTTP process body: brings the link up, then lets the http applet serve requests.
-/// Never returns. The http applet is restarted if it is not running, so the board stays
-/// reachable whatever happened to it.
-[[noreturn]] void serve_http(const char* ssid, const char* pass, int port)
-{
-    for (;;) {
-        char ip[40] = {};
-        if (!g_web_transport.open(ssid, pass, port, ip, sizeof ip)) {
-            OS::sleep(3000);
-            continue;
-        }
-        applet_host::set_station(ssid, ip);
-        LOG_INFO("http", "HTTP server on http://%s/ (port %d)", ip, port);
-        g_led_web.set(false);
-
-        for (;;) {
-            if (g_applets.state(applet::Loader::kWebApplet) != applet::SlotState::Running) {
-                char err[48];
-                if (!g_applets.start(applet::Loader::kWebApplet, err, sizeof err))
-                    LOG_WARN("http", "cannot start the http applet: %s", err);
-                OS::sleep(1000);
-                continue;
-            }
-            g_applets.serve();   // one request, or nothing when the transport was idle
-        }
-    }
 }
 
 namespace OS {
@@ -740,14 +789,25 @@ namespace OS {
     template <>
     OS_PROCESS void TProcEsp::exec()
     {
-        g_esp_driver.run();   // owns USART3, never returns
+        g_esp_net.run();   // owns USART3, auto-joins WiFi, never returns
     }
 
     template <>
-    OS_PROCESS void TProcHttp::exec()
+    OS_PROCESS void TProcApp::exec()
     {
-        g_applets.load_autostart();   // the applets that were running before the last reboot
-        serve_http(kWifiSsid, kWifiPass, kServerPort);   // bring-up, then serves forever
+        g_led_web.set(false);
+        kernel::load_autostart();
+
+        for (;;)
+        {
+            kernel::poll_uart_loader();
+            g_esp_net.drain_events(kernel::net_mux());
+            const uint32_t wait_ms = kernel::event_loop().step();
+            if (wait_ms > 0) {
+                const uint32_t cap = wait_ms > 50u ? 50u : wait_ms;
+                app_event.wait(static_cast<timeout_t>(cap));
+            }
+        }
     }
 
     template <>
@@ -765,12 +825,12 @@ namespace OS {
         g_iot_client.set_ntp_response_callback(
             cogitor::iot::NtpResponseCallback::create<on_ntp_response>());
 
-        // The MQTT stream needs the WiFi link; the driver flags it once bring-up is done.
-        while (!g_esp_driver.ready())
+        // Wait until the ESP-AT network adapter has joined Wi-Fi.
+        while (!g_esp_net.is_up())
         {
             sleep(200);
         }
-        LOG_INFO("iot", "link ready, ip=%s", g_esp_driver.ip());
+        LOG_INFO("iot", "link ready, ip=%s", g_esp_net.ip());
 
         if (cogitor::iot::make_iot_config().host.empty())
         {
@@ -849,7 +909,7 @@ namespace OS {
                     snap.flash_total_bytes  = measure_flash_total_bytes();
                     snap.flash_used_bytes   = measure_flash_used_bytes();
                     snap.wifi_connected     = true;
-                    snap.wifi_ip            = etl::string_view(g_esp_driver.ip());
+                    snap.wifi_ip            = etl::string_view(g_esp_net.ip());
                     g_iot_metrics.maybe_publish(g_iot_client, now, snap);
                 }
             }

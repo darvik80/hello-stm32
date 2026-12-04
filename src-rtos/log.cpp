@@ -11,6 +11,7 @@ namespace {
 OS::TMutex  s_mutex;
 LogLevel    s_min_level  = static_cast<LogLevel>(LOG_MIN_LEVEL);
 bool        s_color      = (LOG_USE_COLOR != 0);
+bool        s_console_on = true;
 Log::Sink   s_sink       = nullptr;
 LogLevel    s_sink_level = LogLevel::Info;
 
@@ -38,7 +39,7 @@ void strip_crlf(char* buf) noexcept
 
 void emit(LogLevel level, const char* module, const char* fmt, va_list args)
 {
-    const bool to_console = (level >= s_min_level);
+    const bool to_console = s_console_on && (level >= s_min_level);
     const bool to_sink    = (s_sink != nullptr) && (level >= s_sink_level);
     if (!to_console && !to_sink) return;
 
@@ -83,6 +84,7 @@ LogLevel Log::level() noexcept { return s_min_level; }
 
 void Log::set_color(bool enabled) noexcept { s_color = enabled; }
 bool Log::color() noexcept { return s_color; }
+void Log::set_console_enabled(bool enabled) noexcept { s_console_on = enabled; }
 
 void Log::set_sink(Sink sink, LogLevel min_level) noexcept
 {

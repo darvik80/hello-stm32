@@ -5,6 +5,8 @@
 
 #include "sd_card.h"
 
+class LfsVolume;
+
 /**
  * @brief LittleFS on the whole microSD card, with no partition table.
  *
@@ -83,6 +85,9 @@ void write_abort();
  * @return false if the file does not exist or cannot be read.
  */
 bool read_file(const char* path, void* buf, uint32_t cap, uint32_t& len);
+
+/** @brief Underlying volume (for KernelFsApi). */
+LfsVolume& volume();
 
 } // namespace cardfs
 

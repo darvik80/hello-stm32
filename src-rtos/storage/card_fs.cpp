@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "board/board.h"
 #include "storage/lfs_volume.h"
 #include "storage/sd_card.h"
 
@@ -72,9 +73,9 @@ bool looks_foreign(const uint8_t* first_sector)
     return first_sector[510] == kSignatureHi && first_sector[511] == kSignatureLo;
 }
 
-SdMedium   g_medium;
-LfsVolume  g_vol(g_medium);
-bool       g_card_ready = false;   ///< sdcard::init() succeeded; the medium is usable.
+SdMedium             g_medium;
+CCMRAM_BSS LfsVolume g_vol(g_medium);
+bool                 g_card_ready = false;   ///< sdcard::init() succeeded; the medium is usable.
 
 } // namespace
 
@@ -138,6 +139,11 @@ bool write_end()
 void write_abort()
 {
     g_vol.write_abort();
+}
+
+LfsVolume& volume()
+{
+    return g_vol;
 }
 
 } // namespace cardfs

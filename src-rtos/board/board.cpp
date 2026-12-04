@@ -6,11 +6,19 @@
 
 namespace {
 
-constexpr uint32_t kPclk1Hz  = 42'000'000u;   // APB1 = SYSCLK / 4
-constexpr uint32_t kUartBaud = 115200u;
-constexpr uint8_t  kUart2Af  = 7;             // AF7 = USART2 on PA2/PA3
+constexpr uint32_t kPclk1Hz       = 42'000'000u;   // APB1 = SYSCLK / 4
+constexpr uint32_t kUartBaud      = 115200u;
+constexpr uint8_t  kUart2Af       = 7;             // AF7 = USART2 on PA2/PA3
+constexpr uint8_t  kUart2IrqPrio  = 14;            // Above SysTick/PendSV; safe for RTOS wakeups.
+constexpr uint32_t kConsoleRxCap  = 512u;          // Power of two; SPSC ring filled by USART2 ISR.
 
 constexpr Uart kUart2{Uart::Instance::Usart2, kPclk1Hz};
+
+CCMRAM_BSS volatile uint8_t  g_console_rx_buf[kConsoleRxCap];
+volatile uint32_t            g_console_rx_head = 0;
+volatile uint32_t            g_console_rx_tail = 0;
+void                       (*g_console_rx_wake)(void*) = nullptr;
+void*                        g_console_rx_ctx          = nullptr;
 
 // Indicator line on the GPIO header: PD12 (heartbeat). The board has a single
 // user LED: D2 on PA1 below.
@@ -86,10 +94,28 @@ void init_uart()
     kUart2Tx.configure_af(kUart2Af, Pin::Speed::VeryHigh);
     kUart2Rx.configure_af(kUart2Af, Pin::Speed::VeryHigh, Pin::Pull::Up);
 
-    kUart2.begin(kUartBaud);   // 8N1, TX + RX, no RX interrupt (console only)
+    kUart2.begin(kUartBaud, Uart::RxMode::Interrupt);
+    NVIC_SetPriority(USART2_IRQn, kUart2IrqPrio);
+    NVIC_EnableIRQ(USART2_IRQn);
 }
 
 } // namespace
+
+extern "C" void USART2_IRQHandler(void)
+{
+    char c = 0;
+    bool got = false;
+    while (kUart2.read(c)) {
+        if (g_console_rx_head - g_console_rx_tail < kConsoleRxCap) {
+            g_console_rx_buf[g_console_rx_head & (kConsoleRxCap - 1u)] = static_cast<uint8_t>(c);
+            ++g_console_rx_head;
+        }
+        got = true;
+    }
+    if (got && g_console_rx_wake) {
+        g_console_rx_wake(g_console_rx_ctx);
+    }
+}
 
 extern "C" void board_init(void)
 {
@@ -104,4 +130,20 @@ extern "C" void board_init(void)
 extern "C" void uart_write(const char *data, size_t len)
 {
     kUart2.write(data, len);
+}
+
+extern "C" size_t uart_read(uint8_t *dst, size_t cap)
+{
+    size_t n = 0;
+    while (n < cap && g_console_rx_head != g_console_rx_tail) {
+        dst[n++] = g_console_rx_buf[g_console_rx_tail & (kConsoleRxCap - 1u)];
+        ++g_console_rx_tail;
+    }
+    return n;
+}
+
+extern "C" void uart_set_rx_wake(void (*cb)(void *ctx), void *ctx)
+{
+    g_console_rx_ctx  = ctx;
+    g_console_rx_wake = cb;
 }

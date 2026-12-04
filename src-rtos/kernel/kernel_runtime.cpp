@@ -1,0 +1,508 @@
+#include "kernel/kernel_runtime.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "board/board.h"
+#include "kernel/kernel_crypto.h"
+#include "led.h"
+#include "log.h"
+#include "stm32f4xx.h"
+#include "storage/card_fs.h"
+#include "storage/flash_fs.h"
+#include "storage/lfs_volume.h"
+
+namespace kernel {
+
+namespace {
+
+constexpr char kAppDir[]        = "apps/";
+constexpr char kAppSuffix[]     = ".app";
+constexpr char kAutostartPath[] = "apps/autostart.txt";
+const char* const kDefaultApps[] = {"http", "store", "site"};
+
+BoardCallbacks g_cb{};
+OS::TMutex     g_fs_mutex;
+OS::TMutex     g_app_mutex;
+uint32_t       g_irq_saved = 0;
+
+CCMRAM_BSS EventLoop    g_loop;
+CCMRAM_BSS NetMux       g_mux;
+CCMRAM_BSS ModuleLoader g_loader;
+CCMRAM_BSS UartLoader   g_uart_loader;
+
+KernelSysApi    g_sys_api{};
+KernelLoopApi   g_loop_api{};
+KernelLogApi    g_log_api{};
+KernelHwApi     g_hw_api{};
+KernelConfigApi g_cfg_api{};
+KernelFsApi     g_fs_api{};
+KernelNetApi    g_net_api{};
+KernelCryptoApi g_crypto_api{};
+KernelAppletApi g_applet_api{};
+KernelApi       g_root_api{};
+
+KernelLogSink   g_ext_log_sink = nullptr;
+void*           g_ext_log_ctx  = nullptr;
+
+uint32_t rtos_now_ms(void*)
+{
+    return static_cast<uint32_t>(OS::get_tick_count());
+}
+
+void irq_lock(void*)
+{
+    g_irq_saved = __get_PRIMASK();
+    __disable_irq();
+}
+
+void irq_unlock(void*)
+{
+    __set_PRIMASK(g_irq_saved);
+}
+
+void wake_app(void*)
+{
+    if (g_cb.app_wake) g_cb.app_wake->signal();
+}
+
+void wake_app_isr(void*)
+{
+    OS::TISRW ISRW;
+    if (g_cb.app_wake) g_cb.app_wake->signal_isr();
+}
+
+LfsVolume* vol_of(KernelVolume v) noexcept
+{
+    if (v == KERNEL_VOL_FLASH) return flashfs::mounted() ? &flashfs::volume() : nullptr;
+    if (v == KERNEL_VOL_CARD)  return cardfs::mounted()  ? &cardfs::volume()  : nullptr;
+    return nullptr;
+}
+
+class FlashImageStore final : public ImageStore {
+public:
+    bool open(const char* name, uint32_t& total_size) override
+    {
+        g_fs_mutex.lock();
+        if (!flashfs::mounted()) {
+            g_fs_mutex.unlock();
+            return false;
+        }
+        char path[sizeof(kAppDir) + APPLET_NAME_CAP + sizeof(kAppSuffix)];
+        std::snprintf(path, sizeof path, "%s%s%s", kAppDir, name, kAppSuffix);
+        if (!flashfs::volume().open_read(path, total_size)) {
+            g_fs_mutex.unlock();
+            return false;
+        }
+        return true;
+    }
+
+    bool read_at(uint32_t off, void* dst, uint32_t len) override
+    {
+        return flashfs::volume().read_at(off, dst, len) == static_cast<int>(len);
+    }
+
+    void close() override
+    {
+        flashfs::volume().close_read();
+        g_fs_mutex.unlock();
+    }
+};
+
+FlashImageStore g_image_store;
+
+//--- KernelLogApi bridge ---
+
+LogLevel to_log_level(KernelLogLevel l) noexcept
+{
+    switch (l) {
+    case KERNEL_LOG_DEBUG: return LogLevel::Debug;
+    case KERNEL_LOG_INFO:  return LogLevel::Info;
+    case KERNEL_LOG_WARN:  return LogLevel::Warn;
+    case KERNEL_LOG_ERROR: return LogLevel::Crit;
+    }
+    return LogLevel::Info;
+}
+
+KernelLogLevel from_log_level(LogLevel l) noexcept
+{
+    switch (l) {
+    case LogLevel::Trace:
+    case LogLevel::Debug: return KERNEL_LOG_DEBUG;
+    case LogLevel::Info:  return KERNEL_LOG_INFO;
+    case LogLevel::Warn:  return KERNEL_LOG_WARN;
+    case LogLevel::Crit:
+    case LogLevel::Off:   return KERNEL_LOG_ERROR;
+    }
+    return KERNEL_LOG_INFO;
+}
+
+void log_sink_trampoline(uint32_t ts_ms, LogLevel lvl, const char* mod, const char* msg)
+{
+    if (g_ext_log_sink) {
+        g_ext_log_sink(ts_ms, from_log_level(lvl), mod, msg, g_ext_log_ctx);
+    }
+}
+
+//--- KernelFsApi bridge ---
+
+struct DirBridgeCtx {
+    KernelDirCb cb;
+    void*       ctx;
+};
+
+bool dir_bridge(const char* name, uint32_t size, bool is_dir, void* raw)
+{
+    auto* b = static_cast<DirBridgeCtx*>(raw);
+    return b->cb(name, size, is_dir ? 1 : 0, b->ctx) != 0;
+}
+
+bool is_sep(char c) noexcept
+{
+    return c == '\n' || c == '\r' || c == ' ' || c == ',' || c == '\t';
+}
+
+} // namespace
+
+void init_runtime(const BoardCallbacks& cb, NetDriver& net_driver) noexcept
+{
+    g_cb = cb;
+
+    // 1. EventLoop
+    EventLoop::Hooks lh{};
+    lh.now_ms = rtos_now_ms;
+    lh.lock   = irq_lock;
+    lh.unlock = irq_unlock;
+    lh.wake   = wake_app;
+    g_loop.set_hooks(lh);
+
+    // 2. NetMux
+    g_mux.set_driver(&net_driver);
+    NetMux::bind_api(&g_mux, g_net_api);
+
+    // 3. Sys API
+    g_sys_api.now_ms   = []() -> uint32_t { return static_cast<uint32_t>(OS::get_tick_count()); };
+    g_sys_api.uptime_s = []() -> uint32_t { return static_cast<uint32_t>(OS::get_tick_count() / 1000u); };
+    g_sys_api.reboot   = [](uint32_t d) { if (g_cb.reboot) g_cb.reboot(d); };
+    g_sys_api.alloc    = [](size_t n) -> void* { return std::malloc(n); };
+    g_sys_api.free     = [](void* p) { std::free(p); };
+    g_sys_api.metrics  = [](KernelMetrics* out) { if (g_cb.metrics && out) g_cb.metrics(out); };
+
+    // 4. Loop API
+    g_loop_api.timer_add    = [](uint32_t d, int r, KernelCallback fn, void* c) { return g_loop.timer_add(d, r != 0, fn, c); };
+    g_loop_api.timer_cancel = [](KernelTimerId id) { g_loop.timer_cancel(id); };
+    g_loop_api.post         = [](KernelCallback fn, void* c) { return g_loop.post(fn, c) ? 1 : 0; };
+    g_loop_api.on_event     = [](KernelEvent e, KernelEventFn fn, void* c) { return g_loop.on_event(e, fn, c); };
+    g_loop_api.off_event    = [](KernelEventSubId id) { g_loop.off_event(id); };
+
+    // 5. Log API
+    g_log_api.write = [](KernelLogLevel lvl, const char* tag, const char* msg) {
+        Log::write(to_log_level(lvl), tag ? tag : "app", "%s", msg ? msg : "");
+    };
+    g_log_api.set_sink = [](KernelLogSink sink, KernelLogLevel min_l, void* ctx) {
+        g_ext_log_sink = sink;
+        g_ext_log_ctx  = ctx;
+        Log::set_sink(sink ? log_sink_trampoline : nullptr, to_log_level(min_l));
+    };
+    g_log_api.level     = []() -> KernelLogLevel { return from_log_level(Log::level()); };
+    g_log_api.set_level = [](KernelLogLevel l) { Log::set_level(to_log_level(l)); };
+
+    // 6. HW API
+    g_hw_api.led_get = [](uint8_t) -> int { return (g_cb.web_led && g_cb.web_led->on()) ? 1 : 0; };
+    g_hw_api.led_set = [](uint8_t, int on) { if (g_cb.web_led) g_cb.web_led->set(on != 0); };
+    g_hw_api.board_info = [](KernelBoardInfo* out) {
+        if (!out) return;
+        out->app_name = "hello-stm32f4";
+        out->version  = "0.2.0";
+        out->vendor   = "cogitor";
+        out->model    = "STM32F407VET6";
+        out->chip     = "STM32F407";
+    };
+
+    // 7. Config API
+    g_cfg_api.wifi_ssid     = []() -> const char* { return g_cb.wifi_ssid     ? g_cb.wifi_ssid()     : ""; };
+    g_cfg_api.wifi_pass     = []() -> const char* { return g_cb.wifi_pass     ? g_cb.wifi_pass()     : ""; };
+    g_cfg_api.upload_token  = []() -> const char* { return g_cb.upload_token  ? g_cb.upload_token()  : ""; };
+    g_cfg_api.iot_host      = []() -> const char* { return g_cb.iot_host      ? g_cb.iot_host()      : ""; };
+    g_cfg_api.iot_port      = []() -> uint16_t    { return g_cb.iot_port      ? g_cb.iot_port()      : 0u; };
+    g_cfg_api.iot_product   = []() -> const char* { return g_cb.iot_product   ? g_cb.iot_product()   : ""; };
+    g_cfg_api.iot_device    = []() -> const char* { return g_cb.iot_device    ? g_cb.iot_device()    : ""; };
+    g_cfg_api.iot_token     = []() -> const char* { return g_cb.iot_token     ? g_cb.iot_token()     : ""; };
+    g_cfg_api.iot_transport = []() -> KernelIotTransport { return g_cb.iot_transport ? g_cb.iot_transport() : KERNEL_IOT_COAP; };
+    g_cfg_api.iot_dtls      = []() -> int         { return g_cb.iot_dtls      ? g_cb.iot_dtls()      : 0; };
+
+    // 8. FS API
+    g_fs_api.mounted = [](KernelVolume v) -> int {
+        return vol_of(v) != nullptr ? 1 : 0;
+    };
+    g_fs_api.usage = [](KernelVolume v, uint32_t* u, uint32_t* t, uint32_t* bs) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        if (!vol || !u || !t) return 0;
+        if (bs) *bs = 4096u;
+        return vol->usage(*u, *t) ? 1 : 0;
+    };
+    g_fs_api.stat = [](KernelVolume v, const char* path, KernelFileStat* out) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        if (!vol || !out) return 0;
+        bool dir = false;
+        if (!vol->stat(path, out->size, dir)) return 0;
+        out->is_dir = dir ? 1 : 0;
+        return 1;
+    };
+    g_fs_api.list_dir = [](KernelVolume v, const char* path, KernelDirCb cb_fn, void* ctx) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        if (!vol || !cb_fn) return 0;
+        DirBridgeCtx b{cb_fn, ctx};
+        return vol->list_dir(path, dir_bridge, &b) ? 1 : 0;
+    };
+    g_fs_api.remove = [](KernelVolume v, const char* path) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return (vol && vol->remove(path)) ? 1 : 0;
+    };
+    g_fs_api.open_read = [](KernelVolume v, const char* path, uint32_t* size) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        uint32_t s = 0;
+        if (!vol || !vol->open_read(path, s)) return 0;
+        if (size) *size = s;
+        return 1;
+    };
+    g_fs_api.read_at = [](KernelVolume v, uint32_t off, uint8_t* dst, uint32_t cap) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return vol ? vol->read_at(off, dst, cap) : -1;
+    };
+    g_fs_api.close_read = [](KernelVolume v) {
+        OS::TMutexLocker lk(g_fs_mutex);
+        if (LfsVolume* vol = vol_of(v)) vol->close_read();
+    };
+    g_fs_api.write_begin = [](KernelVolume v, const char* path) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return (vol && vol->write_begin(path)) ? 1 : 0;
+    };
+    g_fs_api.write_chunk = [](KernelVolume v, const uint8_t* d, uint32_t n) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return (vol && vol->write_chunk(d, n)) ? 1 : 0;
+    };
+    g_fs_api.write_end = [](KernelVolume v) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return (vol && vol->write_end()) ? 1 : 0;
+    };
+    g_fs_api.write_abort = [](KernelVolume v) {
+        OS::TMutexLocker lk(g_fs_mutex);
+        if (LfsVolume* vol = vol_of(v)) vol->write_abort();
+    };
+    g_fs_api.format = [](KernelVolume v) -> int {
+        OS::TMutexLocker lk(g_fs_mutex);
+        LfsVolume* vol = vol_of(v);
+        return (vol && vol->format()) ? 1 : 0;
+    };
+
+    // 9. Crypto API
+    bind_crypto_api(&g_net_api, &g_loop_api, &g_sys_api, g_crypto_api);
+
+    // 10. Applet API
+    g_applet_api.load = [](const char* n, char* e, uint32_t c) -> int {
+        OS::TMutexLocker lk(g_app_mutex);
+        const bool ok = g_loader.load(n, e, c);
+        if (ok) LOG_INFO("app", "%s loaded", n);
+        else    LOG_WARN("app", "%s load failed: %s", n, e ? e : "");
+        return ok ? 1 : 0;
+    };
+    g_applet_api.unload = [](const char* n, char* e, uint32_t c) -> int {
+        OS::TMutexLocker lk(g_app_mutex);
+        const bool ok = g_loader.unload(n, e, c);
+        if (ok) LOG_INFO("app", "%s unloaded", n);
+        else    LOG_WARN("app", "%s unload failed: %s", n, e ? e : "");
+        return ok ? 1 : 0;
+    };
+    g_applet_api.state = [](const char* n) -> KernelAppletState {
+        OS::TMutexLocker lk(g_app_mutex);
+        return g_loader.state(n);
+    };
+    g_applet_api.get_function = [](const char* a, const char* f) -> void* {
+        // Called from applet init() while g_app_mutex may already be held on same thread.
+        return g_loader.get_function(a, f);
+    };
+    g_applet_api.count = []() -> uint32_t {
+        OS::TMutexLocker lk(g_app_mutex);
+        return g_loader.count();
+    };
+    g_applet_api.info = [](uint32_t i, KernelAppletStatus* o) -> int {
+        OS::TMutexLocker lk(g_app_mutex);
+        return g_loader.info(i, o) ? 1 : 0;
+    };
+
+    // 11. Assemble root KernelApi
+    g_root_api.abi    = KERNEL_ABI;
+    g_root_api.sys    = &g_sys_api;
+    g_root_api.loop   = &g_loop_api;
+    g_root_api.log    = &g_log_api;
+    g_root_api.hw     = &g_hw_api;
+    g_root_api.config = &g_cfg_api;
+    g_root_api.fs     = &g_fs_api;
+    g_root_api.net    = &g_net_api;
+    g_root_api.crypto = &g_crypto_api;
+    g_root_api.applet = &g_applet_api;
+
+    // 12. ModuleLoader (zero baked-in applets!)
+    ModuleLoader::Config mcfg{};
+    mcfg.store      = &g_image_store;
+    mcfg.kernel_api = &g_root_api;
+    mcfg.loop       = &g_loop;
+    g_loader.configure(mcfg);
+
+    // 13. UartLoader on USART2 + SWD RTT bridge
+    static KernelAppletApi s_loader_applet_api{};
+    s_loader_applet_api = g_applet_api;
+    s_loader_applet_api.load = [](const char* name, char* err, uint32_t cap) -> int {
+        const int ok = g_loader.load(name, err, cap) ? 1 : 0;
+        if (ok) save_autostart();
+        return ok;
+    };
+    s_loader_applet_api.unload = [](const char* name, char* err, uint32_t cap) -> int {
+        const int ok = g_loader.unload(name, err, cap) ? 1 : 0;
+        if (ok) save_autostart();
+        return ok;
+    };
+
+    UartLoader::Hooks uh{};
+    uh.tx = [](const char* d, size_t n, void*) {
+        uart_write(d, n);
+        swd_tx_write(d, n);
+    };
+    uh.set_quiet = [](bool q, void*) { Log::set_console_enabled(!q); };
+    uh.reboot    = [](void*) { if (g_cb.reboot) g_cb.reboot(100); };
+    uh.fs        = &g_fs_api;
+    uh.applet    = &s_loader_applet_api;
+    g_uart_loader.set_hooks(uh);
+
+    uart_set_rx_wake(wake_app_isr, nullptr);
+}
+
+const KernelApi* api() noexcept { return &g_root_api; }
+EventLoop&    event_loop() noexcept { return g_loop; }
+NetMux&       net_mux() noexcept { return g_mux; }
+ModuleLoader& module_loader() noexcept { return g_loader; }
+UartLoader&   uart_loader() noexcept { return g_uart_loader; }
+
+void poll_uart_loader() noexcept
+{
+    uint8_t buf[64];
+    for (;;) {
+        const size_t n = uart_read(buf, sizeof buf);
+        if (n == 0) break;
+        g_uart_loader.feed(buf, n);
+    }
+    for (;;) {
+        const size_t n = swd_rx_read(buf, sizeof buf);
+        if (n == 0) break;
+        g_uart_loader.feed(buf, n);
+    }
+}
+
+void load_autostart() noexcept
+{
+    char list[128]{};
+    uint32_t size = 0;
+    bool have = false;
+
+    {
+        OS::TMutexLocker lk(g_fs_mutex);
+        if (flashfs::mounted()) {
+            LfsVolume& vol = flashfs::volume();
+            if (vol.open_read(kAutostartPath, size)) {
+                const uint32_t n = size < sizeof(list) - 1 ? size : static_cast<uint32_t>(sizeof(list) - 1);
+                have = vol.read_at(0, list, n) == static_cast<int>(n);
+                vol.close_read();
+            }
+        }
+    }
+
+    if (!have) {
+        for (const char* name : kDefaultApps) {
+            char err[48] = "";
+            if (!g_applet_api.load(name, err, sizeof err)) {
+                LOG_WARN("app", "autostart %s: %s (upload via tools/uart_upload.py)", name, err);
+            }
+        }
+        return;
+    }
+
+    char* p = list;
+    while (*p) {
+        while (*p && is_sep(*p)) ++p;
+        if (!*p) break;
+        char* name = p;
+        while (*p && !is_sep(*p)) ++p;
+        const char saved = *p;
+        *p = '\0';
+        char err[48] = "";
+        if (!g_applet_api.load(name, err, sizeof err)) {
+            LOG_WARN("app", "autostart %s: %s", name, err);
+        }
+        *p = saved;
+    }
+}
+
+bool save_autostart() noexcept
+{
+    char list[128];
+    size_t len = 0;
+    {
+        OS::TMutexLocker lk(g_app_mutex);
+        const uint32_t n = g_loader.count();
+        for (uint32_t i = 0; i < n; ++i) {
+            KernelAppletStatus st{};
+            if (!g_loader.info(i, &st) || st.state != KERNEL_APP_RUNNING) continue;
+            const size_t nlen = std::strlen(st.name);
+            if (len + nlen + 1 >= sizeof list) break;
+            std::memcpy(list + len, st.name, nlen);
+            len += nlen;
+            list[len++] = '\n';
+        }
+    }
+
+    OS::TMutexLocker lk(g_fs_mutex);
+    if (!flashfs::mounted()) return false;
+    bool ok = flashfs::write_begin(kAutostartPath);
+    if (ok && len > 0) ok = flashfs::write_chunk(list, static_cast<uint32_t>(len));
+    if (ok) ok = flashfs::write_end();
+    else    flashfs::write_abort();
+    return ok;
+}
+
+size_t format_apps_json(char* out, size_t cap) noexcept
+{
+    if (!out || cap < 3) return 0;
+    size_t len = 0;
+    out[len++] = '{';
+
+    OS::TMutexLocker lk(g_app_mutex);
+    const uint32_t n = g_loader.count();
+    for (uint32_t i = 0; i < n; ++i) {
+        KernelAppletStatus st{};
+        if (!g_loader.info(i, &st)) continue;
+        const char* s = "stopped";
+        if (st.state == KERNEL_APP_RUNNING) s = "running";
+        else if (st.state == KERNEL_APP_FAILED) s = "failed";
+        else if (st.state == KERNEL_APP_MISSING) s = "missing";
+        const int w = std::snprintf(out + len, cap - len, "%s\"%s\":\"%s\"",
+                                    len > 1 ? "," : "", st.name, s);
+        if (w <= 0 || len + static_cast<size_t>(w) >= cap - 1) break;
+        len += static_cast<size_t>(w);
+    }
+    out[len++] = '}';
+    out[len]   = '\0';
+    return len;
+}
+
+} // namespace kernel

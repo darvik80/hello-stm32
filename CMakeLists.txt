@@ -132,12 +132,8 @@ add_executable(hello_rtos
   src-rtos/storage/card_fs.cpp
   src-rtos/storage/lfs_volume.cpp
   src-rtos/storage/flash_fs.cpp
-  src-rtos/applet/applet_host.cpp
-  src-rtos/applet/applet_loader.cpp
   src-rtos/esp-at/esp_at.cpp
-  src-rtos/esp-at/esp_at_driver.cpp
-  src-rtos/esp-at/esp_at_ipd.cpp
-  src-rtos/esp-at/esp_at_stream.cpp
+  src-rtos/esp-at/esp_at_net_driver.cpp
   src-rtos/esp-at/esp_uart.cpp
   src-rtos/mqtt/mqtt_codec.cpp
   src-rtos/mqtt/mqtt_frame.cpp
@@ -155,6 +151,13 @@ add_executable(hello_rtos
   src-rtos/iot/iot_metrics.cpp
   src-rtos/iot/iot_ntp.cpp
   src-rtos/log.cpp
+  src-rtos/kernel/event_loop.cpp
+  src-rtos/kernel/module_loader.cpp
+  src-rtos/kernel/uart_loader.cpp
+  src-rtos/kernel/net_mux.cpp
+  src-rtos/kernel/net_ipd.cpp
+  src-rtos/kernel/kernel_crypto.cpp
+  src-rtos/kernel/kernel_runtime.cpp
   src-rtos/service/led_service.cpp
   src-rtos/service/blink_service.cpp
   ${SCMRTOS_DIR}/core/os_kernel.cpp
@@ -188,21 +191,14 @@ add_custom_command(
           --cxx ${CMAKE_CXX_COMPILER}
           --out ${APPLET_IMAGE_DIR}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_applet.py ${APPLET_SOURCES}
-          ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/applet/applet_abi.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/src-rtos/kernel/kernel_api.h
   COMMENT "Building applet images (build/apps/*.app)"
   VERBATIM
 )
 add_custom_target(applets DEPENDS ${APPLET_IMAGES})
 
-# The firmware carries copies of http.app and store.app (applet/builtin_apps.S): the
-# bootstrap that lets a blank board serve HTTP and receive images. Both are built before
-# hello_rtos links.
-set_source_files_properties(src-rtos/applet/builtin_apps.S PROPERTIES
-  COMPILE_DEFINITIONS "BUILTIN_STORE_APP=\"${APPLET_IMAGE_DIR}/store.app\";BUILTIN_HTTP_APP=\"${APPLET_IMAGE_DIR}/http.app\""
-  OBJECT_DEPENDS "${APPLET_IMAGE_DIR}/store.app;${APPLET_IMAGE_DIR}/http.app"
-)
-target_sources(hello_rtos PRIVATE src-rtos/applet/builtin_apps.S)
-add_dependencies(hello_rtos applets)
+# Zero applets are baked into hello_rtos: applets live on /flash/apps/ and can be
+# uploaded over USART2 (tools/uart_upload.py) or HTTP store (tools/publish_apps.py).
 
 #------------------------------------------------------------------------------
 # mbedTLS 3.6 (third_party/mbedtls) for DTLS 1.2 PSK on CoAPS (:5684).

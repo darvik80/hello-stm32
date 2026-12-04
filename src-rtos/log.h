@@ -42,6 +42,9 @@ public:
     static void set_color(bool enabled) noexcept;
     static bool color() noexcept;
 
+    /** @brief Mute or unmute console UART output (e.g. during UART file upload). */
+    static void set_console_enabled(bool enabled) noexcept;
+
     /** @brief Attach (or clear with nullptr) a secondary log sink. */
     static void set_sink(Sink sink, LogLevel min_level = LogLevel::Info) noexcept;
 

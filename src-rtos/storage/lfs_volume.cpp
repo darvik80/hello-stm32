@@ -243,6 +243,52 @@ void LfsVolume::write_abort()
     lfs_remove(&lfs_, stream_tmp_);
 }
 
+bool LfsVolume::remove(const char* path)
+{
+    if (!mounted_ || !path || path[0] == '\0')
+        return false;
+    return lfs_remove(&lfs_, path) == LFS_ERR_OK;
+}
+
+bool LfsVolume::stat(const char* path, uint32_t& size, bool& is_dir)
+{
+    size   = 0;
+    is_dir = false;
+    if (!mounted_ || !path)
+        return false;
+    lfs_info info{};
+    if (lfs_stat(&lfs_, path, &info) != LFS_ERR_OK)
+        return false;
+    size   = info.size;
+    is_dir = (info.type == LFS_TYPE_DIR);
+    return true;
+}
+
+bool LfsVolume::list_dir(const char* path,
+                         bool (*cb)(const char* name, uint32_t size, bool is_dir, void* ctx),
+                         void* ctx)
+{
+    if (!mounted_ || !cb)
+        return false;
+    const char* target = (path && path[0] != '\0') ? path : "/";
+    lfs_dir_t dir{};
+    if (lfs_dir_open(&lfs_, &dir, target) != LFS_ERR_OK)
+        return false;
+
+    lfs_info info{};
+    while (true) {
+        const int r = lfs_dir_read(&lfs_, &dir, &info);
+        if (r < 0) {
+            lfs_dir_close(&lfs_, &dir);
+            return false;
+        }
+        if (r == 0) break;
+        if (!cb(info.name, info.size, info.type == LFS_TYPE_DIR, ctx)) break;
+    }
+    lfs_dir_close(&lfs_, &dir);
+    return true;
+}
+
 int LfsVolume::bd_read(const lfs_config* c, lfs_block_t block, lfs_off_t off, void* buffer, lfs_size_t size)
 {
     LfsVolume& v = *static_cast<LfsVolume*>(c->context);

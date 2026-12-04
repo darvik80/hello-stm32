@@ -34,7 +34,7 @@ import sys
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-APPLET_ABI = 3
+APPLET_ABI = 4
 APPLET_MAGIC = 0x4C505041          # "APPL" little-endian
 HEADER_FMT = "<IHHIIII16sII"       # AppletHeader, 48 bytes
 NAME_CAP = 16
@@ -57,6 +57,7 @@ COMMON_FLAGS = [
     "-fno-asynchronous-unwind-tables", "-ffreestanding",
     "-Wall", "-Wextra", "-Wshadow",
     "-I", str(ROOT / "src-rtos"), "-I", str(ROOT / "src-applet"),
+    "-I", str(ROOT / "third_party/etl/include"),
 ]
 CXX_FLAGS = [
     "-std=gnu++17",

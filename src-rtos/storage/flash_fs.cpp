@@ -1,5 +1,6 @@
 #include "storage/flash_fs.h"
 
+#include "board/board.h"
 #include "storage/w25q16.h"
 
 namespace flashfs {
@@ -52,9 +53,9 @@ bool looks_foreign(const uint8_t* first)
     return false;
 }
 
-NorMedium  g_medium;
-LfsVolume  g_vol(g_medium);
-bool       g_configured = false;
+NorMedium            g_medium;
+CCMRAM_BSS LfsVolume g_vol(g_medium);
+bool                 g_configured = false;
 
 } // namespace
 
