@@ -64,6 +64,16 @@ function(configure_fw_target name)
     $<$<CONFIG:Release>:-g>
   )
 
+  # Compile-time log cutoff (0=Trace, 1=Debug, 2=Info, 3=Warn, 4=Crit).
+  # In Release/MinSizeRel, Trace and Debug are compiled out unless overridden.
+  if(NOT LOG_MIN_LEVEL STREQUAL "")
+    target_compile_definitions(${name} PRIVATE LOG_MIN_LEVEL=${LOG_MIN_LEVEL})
+  else()
+    target_compile_definitions(${name} PRIVATE
+      $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:LOG_MIN_LEVEL=2>
+    )
+  endif()
+
   target_link_options(${name} PRIVATE
     -T${LINKER_SCRIPT}
     -nostartfiles

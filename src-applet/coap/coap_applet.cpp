@@ -413,9 +413,11 @@ void on_dtls_connected(KernelTlsSession*, void*) noexcept
 {
     g_s.connecting = false;
     g_s.connected  = true;
+#if !defined(LOG_MIN_LEVEL) || LOG_MIN_LEVEL <= 1
     if (g_k && g_k->log && g_k->log->write) {
-        g_k->log->write(KERNEL_LOG_INFO, "coap", "DTLS handshake ok");
+        g_k->log->write(KERNEL_LOG_DEBUG, "coap", "DTLS handshake ok");
     }
+#endif
     if (g_s.on_connected) g_s.on_connected(g_s.user_ctx);
     pump_queue();
 }

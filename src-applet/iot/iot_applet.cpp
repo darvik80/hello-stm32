@@ -313,6 +313,16 @@ void log_msg(KernelLogLevel lv, const char* msg) noexcept
     if (g_k && g_k->log && g_k->log->write) g_k->log->write(lv, "iot", msg);
 }
 
+// Compiled out completely (including the string literal) when LOG_MIN_LEVEL > 1 (Info+).
+inline void log_debug(const char* msg) noexcept
+{
+#if !defined(LOG_MIN_LEVEL) || LOG_MIN_LEVEL <= 1
+    log_msg(KERNEL_LOG_DEBUG, msg);
+#else
+    (void)msg;
+#endif
+}
+
 void format_apps_object(StrBuf& sb) noexcept
 {
     sb.put('{');
@@ -1065,6 +1075,7 @@ void handle_ntp_response(etl::string_view payload) noexcept
     int64_t t1 = 0, t2 = 0, t3 = 0;
     if (!json_get_int(payload, "serverRecvTime", t2) ||
         !json_get_int(payload, "serverSendTime", t3)) {
+        log_msg(KERNEL_LOG_WARN, "NTP bad response");
         return;
     }
     if (!json_get_int(payload, "deviceSendTime", t1)) t1 = g_iot.ntp_t1_ms;
@@ -1072,7 +1083,7 @@ void handle_ntp_response(etl::string_view payload) noexcept
     g_iot.ntp_offset_ms = ((t2 - t1) + (t3 - t4)) / 2;
     g_iot.ntp_synced    = true;
     g_iot.ntp_last_ms   = now_ms();
-    log_msg(KERNEL_LOG_INFO, "NTP synced");
+    log_debug("NTP synced");
 }
 
 void request_ntp() noexcept
@@ -1092,6 +1103,8 @@ void request_ntp() noexcept
             [](uint8_t code, const uint8_t* p, uint32_t len, void*) {
                 if (code >= 0x40u && code < 0x60u && p && len > 0) {
                     handle_ntp_response(etl::string_view(reinterpret_cast<const char*>(p), len));
+                } else {
+                    log_msg(KERNEL_LOG_WARN, "NTP request failed");
                 }
             },
             nullptr);
@@ -1325,7 +1338,7 @@ void begin_connect() noexcept
         idb.puts(device ? device : "");
     }
 
-    log_msg(KERNEL_LOG_INFO, "connecting...");
+    log_debug("connecting...");
     g_iot.connecting = true;
 
     if (g_iot.use_coap && g_coap) {
