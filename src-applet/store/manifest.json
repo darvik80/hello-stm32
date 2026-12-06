@@ -1,9 +1,12 @@
 {
   "name": "store",
+  "kind": "external",
+  "role": "normal",
   "title": "HTTP File Store",
   "version": "1.0.0",
   "description": "Authenticated streaming PUT to /flash and /fs plus volume format",
   "exports": [],
   "deps": ["http"],
+  "dependsOn": "http",
   "properties": []
 }

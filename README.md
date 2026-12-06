@@ -103,7 +103,7 @@ sequenceDiagram
 * Отклоняются с `!ERR command not allowed over RPC`: `PUT`, `D`, `END`, `ABORT`, `RM` (передача файлов) и `REBOOT`. Для перезагрузки есть RPC `reboot`.
 * **Установка апплета по RPC.** Файлы `apps/<name>.app` и `apps/<name>.json` передаются через RPC `applet` с действиями `install-begin`, `install-chunk` (по 192 байта), `install-end`, `install-abort`. `iot` пересылает их в `rpc.v1` `transfer`, который принимает только `!PUT`, `!D`, `!END`, `!ABORT` в `apps/`. Цель не может быть `iot` и не может быть запущенным апплетом. Передача без чанков 30 с обрывается сама. Протокол и коды ошибок: [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md), раздел 3.6.3.
 * `applet` `info` отдаёт манифест и конфиг `/flash/cfg/<name>.json`, если тот не больше 512 байт.
-* Нельзя остановить из консоли `rpc`, `iot`, `coap`, `mqtt`: их код находится в стеке этого же вызова. `coap` и `mqtt` останавливаются RPC `applet`, который переключает транспорт (`scheduled`).
+* Нельзя остановить из консоли `rpc`, `iot`, `coap`, `mqtt`. Транспорт переключается RPC `applet` `transport.set` (ответ `scheduled`, hot-switch ~400 мс). `stop`/`start` для `mqtt`/`coap` → `409 use transport.set`.
 * Текст ответа обрезается до 255 байт. Если `rpc.app` не запущен, `cmd` отвечает кодом `503`.
 * **Память.** `rpc.app` занимает около 6.5 КБ кучи апплетов. При одновременно запущенных `coap`, `mqtt` и `rpc` `iot` не стартовал (`!ERR out of memory`). Остановите `coap`: `iot` работает по `mqtt`.
 * **Фрагментация.** После серии загрузок и выгрузок (в том числе установок по RPC) свободной памяти может хватать, а непрерывного куска под образ уже нет: `start` отвечает `!ERR out of memory`. При проверке установки после нескольких перезапусков `rpc.app` и `iot.app` `iot` (18.4 КБ) не стартовал, хотя суммарно памяти хватало. После перезагрузки он поднялся сразу. Перезагрузка (`reboot`) возвращает чистую кучу.
@@ -224,13 +224,12 @@ sequenceDiagram
 
 | Событие | Реакция `iot.app` |
 | --- | --- |
-| Остановка активного транспорта | Отключение от него, через 50 мс подключение через второй транспорт (загружается, если не запущен) |
-| Остановка неактивного транспорта | Ничего |
-| Запуск второго транспорта | Ничего: текущий транспорт работает до следующего перезапуска `iot` |
+| RPC `applet` `transport.set` | `scheduled` → через ~400 мс unload текущего + load выбранного (без reboot) |
+| `applet` `stop`/`start`/`restart` для `mqtt`/`coap` | `409 use transport.set` |
+| Внезапная остановка активного транспорта (консоль/crash) | Через 50 мс подключение через второй транспорт |
 | Перезапуск `iot` | Транспорт выбирается заново по правилу выше |
-| `app stop` / `app restart` активного транспорта через RPC по нему же | Ответ `scheduled` сразу, выгрузка через 400 мс из цикла событий |
 
-Последний случай нужен потому, что RPC приходит по тому же транспорту, который выгружается. Выгрузка прямо из обработчика освободила бы код, который сейчас выполняется.
+`transport.set` отвечает до переключения: RPC идёт по текущему транспорту, его нельзя выгрузить из того же стека.
 
 ```mermaid
 sequenceDiagram
@@ -239,19 +238,18 @@ sequenceDiagram
     participant C as coap.app
     participant M as mqtt.app
 
-    P->>I: RPC app {action: stop, name: coap} (по CoAP)
+    P->>I: RPC applet {action: transport.set, transport: mqtt}
     I-->>P: ответ «scheduled»
     Note over I: таймер 400 мс
     I->>C: unload()
-    C-->>I: KERNEL_EVT_APP_CHG(coap): сброс указателей, без вызовов
+    I->>M: load() + attach
     Note over I: таймер 50 мс
-    I->>M: load() (запущен или загрузится)
     I->>P: CONNECT (MQTT, TCP 1883)
 ```
 
 **Порты.** MQTT всегда на `1883`. CoAP на `5684` (DTLS 1.2 PSK) или `5683` (plain UDP). Выбор между ними задаёт сборочный флаг `IOT_COAP_DTLS` (CMake, по умолчанию `1`). Он передаётся ядру как `config.iot_dtls` и не зависит от того, какой транспорт запущен.
 
-**Интеграция с IoT Platform.** `iot.app` публикует read-only атрибут **`features: ["applets"]`** и поддерживает RPC **`applet`** (`list | info | start | stop | restart | remove`), **`applet-config`** и **`cmd`** (консоль, пересылается в `rpc.app`). Спецификация для фронтенда и бэкенда платформы — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md).
+**Интеграция с IoT Platform.** `iot.app` публикует `features: ["applets","rpc","uart"]`, объект `transport` (`active` / `available`) и RPC **`applet`** (`list | info | status | start | stop | restart | remove | transport.set | config-get | config-set | install-*`) плюс **`cmd`**. Все апплеты — `kind: external`. Контракт — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md) (общий UI с embed-framework).
 
 ![Управление апплетами устройства STM32F407 в Cogitor IoT](docs/iot-device-applets.png)
 

@@ -59,7 +59,11 @@ int guarded_unload(const char* name, char* err, uint32_t cap)
         if (err && cap > 0) {
             applet_util::Text t(err, cap);
             t.add(name);
-            t.add(" is stopped with the applet RPC, not from the console");
+            if (std::strcmp(name, "coap") == 0 || std::strcmp(name, "mqtt") == 0) {
+                t.add(" use transport.set, not console");
+            } else {
+                t.add(" is stopped with the applet RPC, not from the console");
+            }
         }
         return 0;
     }

@@ -167,11 +167,17 @@ TEST_CASE("rpc: transfer refuses PUT outside apps/, bad names, iot and running a
 TEST_CASE("rpc: applets on the call stack cannot be stopped from the console")
 {
     Fixture f;
-    for (const char* name : {"rpc", "iot", "coap", "mqtt"}) {
+    for (const char* name : {"rpc", "iot"}) {
         CAPTURE(name);
         const std::string line = std::string("STOP ") + name;
         const std::string reply = f.run(line.c_str());
         CHECK(reply.find("is stopped with the applet RPC") != std::string::npos);
+    }
+    for (const char* name : {"coap", "mqtt"}) {
+        CAPTURE(name);
+        const std::string line = std::string("STOP ") + name;
+        const std::string reply = f.run(line.c_str());
+        CHECK(reply.find("use transport.set") != std::string::npos);
     }
     CHECK(g_unloaded.empty());
 }

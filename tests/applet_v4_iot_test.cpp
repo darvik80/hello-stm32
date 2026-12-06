@@ -556,14 +556,42 @@ TEST_CASE("restarting iot.app picks the transport that is running") {
     CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
 }
 
-TEST_CASE("stop of the attached transport sent over itself is deferred, then switches") {
+TEST_CASE("stop of a transport applet returns use transport.set") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+    const uint8_t connack[] = {0x20, 0x03, 0x00, 0x00, 0x00};
+    h.mux.on_driver_recv(h.drv.last_open_id, connack, sizeof connack);
+
+    const size_t before = h.drv.sent.size();
+    const char* body = "{\"id\":\"90\",\"method\":\"applet\",\"params\":{\"action\":\"stop\",\"name\":\"mqtt\"}}";
+    uint8_t pub[192];
+    MqttPublishHead ph{};
+    ph.topic = "v1/me/r/req";
+    ph.qos   = Mqtt5Qos::AtMostOnce;
+    const size_t blen = std::strlen(body);
+    const size_t hlen = MqttCodec::publish_head(pub, sizeof pub, ph, blen);
+    std::memcpy(pub + hlen, body, blen);
+    h.mux.on_driver_recv(h.drv.last_open_id, pub, static_cast<uint32_t>(hlen + blen));
+
+    std::string reply;
+    for (size_t i = before; i < h.drv.sent.size(); ++i) {
+        reply.append(reinterpret_cast<const char*>(h.drv.sent[i].data.data()),
+                     h.drv.sent[i].data.size());
+    }
+    CHECK(reply.find("use transport.set") != std::string::npos);
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+}
+
+TEST_CASE("transport.set schedules a hot-switch to the other transport") {
     IotTestHost h;
     char err[64] = {};
     REQUIRE(h.loader.load("coap", err, sizeof err));
     REQUIRE(h.loader.load("iot", err, sizeof err));
     h.advance_ms(60);
 
-    // Acknowledge the startup requests and find the /v1/r/cmd observe token.
     uint8_t rpc_tok[4]{};
     bool got_tok = false;
     for (size_t i = 0; i < h.drv.sent.size(); ++i) {
@@ -582,19 +610,17 @@ TEST_CASE("stop of the attached transport sent over itself is deferred, then swi
     }
     REQUIRE(got_tok);
 
-    // RPC over coap: stop coap itself.
-    const std::string rpc = "{\"id\":\"90\",\"method\":\"app\",\"params\":{\"action\":\"stop\",\"name\":\"coap\"}}";
+    const std::string rpc =
+        "{\"id\":\"90\",\"method\":\"applet\",\"params\":{\"action\":\"transport.set\",\"transport\":\"mqtt\"}}";
     auto notif = make_coap_pkt(CoapType::Confirmable, CoapCode::Content,
                                0x2222u, rpc_tok, 4, 1, rpc);
     h.mux.on_driver_recv(h.drv.last_open_id, notif.data(), static_cast<uint32_t>(notif.size()));
 
-    // Not unloaded inside the callback that came through coap.
     CHECK(h.loader.state("coap") == KERNEL_APP_RUNNING);
-
-    h.advance_ms(500);   // deferred stop fires here
+    h.advance_ms(500);   // deferred transport.set
     CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
-    h.advance_ms(60);    // switch timer (50 ms) armed by the APP_CHG handler
     CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    h.advance_ms(60);    // connect timer armed by attach_transport
     CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
 }
 
@@ -630,6 +656,9 @@ TEST_CASE("applet list with 8+ applets and rpc-list are not truncated") {
 
     const std::string list_reply = send_rpc("{\"id\":\"91\",\"method\":\"applet\",\"params\":{\"action\":\"list\"}}");
     CHECK(list_reply.find("\"uart\"") != std::string::npos);
+    CHECK(list_reply.find("\"kind\":\"external\"") != std::string::npos);
+    CHECK(list_reply.find("\"role\":\"core\"") != std::string::npos);
+    CHECK(list_reply.find("\"role\":\"transport\"") != std::string::npos);
     CHECK(list_reply.find("]}}\"") == std::string::npos);
     CHECK(list_reply.size() > 450);
     // Ends with ]}} (closing applets array, data object, and RPC envelope).

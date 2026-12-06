@@ -1,5 +1,7 @@
 {
   "name": "rpc",
+  "kind": "external",
+  "role": "normal",
   "title": "RPC console",
   "version": "1.0.0",
   "description": "Operator console for the IoT RPC method cmd: the uart command set without file transfer or reboot",

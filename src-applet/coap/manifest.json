@@ -1,5 +1,7 @@
 {
   "name": "coap",
+  "kind": "external",
+  "role": "transport",
   "title": "CoAP / CoAPS Client",
   "version": "1.0.0",
   "description": "RFC 7252 CoAP + Observe + Block1/Block2 over UDP or DTLS 1.2 PSK",

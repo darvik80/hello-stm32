@@ -1,10 +1,13 @@
 {
   "name": "iot",
+  "kind": "external",
+  "role": "core",
   "title": "Cogitor IoT Client",
   "version": "1.0.0",
   "description": "Telemetry, NTP, logs, attributes and RPC over whichever transport applet runs (coap or mqtt)",
   "exports": [],
   "deps": [],
+  "softDepends": ["mqtt", "coap"],
   "properties": [
     { "key": "logsEnabled", "type": "boolean", "label": "Upload logs", "default": true },
     { "key": "logLevel", "type": "enum", "label": "Log level", "values": ["debug", "info", "warn", "error"], "default": "info" }

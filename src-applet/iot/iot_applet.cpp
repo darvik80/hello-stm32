@@ -7,7 +7,8 @@
  * preferred when both run). Stopping the attached transport switches to the other one.
  * using `kernel.crypto->sha256` for DTLS PSK derivation, `kernel.sys->metrics` for
  * telemetry, `kernel.log->set_sink` for log upload, and `kernel.applet` for remote
- * applet lifecycle management (`app` RPC + desired `apps` attributes).
+ * applet lifecycle management (`applet` RPC). Desired `apps` is not applied.
+ * Platform contract: same Applets UI as embed-framework; STM32 applets are kind=external.
  */
 
 #include <cstddef>
@@ -218,7 +219,47 @@ const char* state_str(KernelAppletState s) noexcept
     case KERNEL_APP_RUNNING: return "running";
     case KERNEL_APP_STOPPED: return "stopped";
     case KERNEL_APP_FAILED:  return "failed";
-    default:                 return "absent";
+    case KERNEL_APP_MISSING: return "missing";
+    default:                 return "missing";
+    }
+}
+
+/// STM32 loads applets from /flash/apps/*.app — always external for the platform UI.
+const char* applet_kind(const char*) noexcept { return "external"; }
+
+const char* applet_role(const char* name) noexcept
+{
+    if (!name) return "normal";
+    if (std::strcmp(name, "iot") == 0) return "core";
+    if (std::strcmp(name, "coap") == 0 || std::strcmp(name, "mqtt") == 0) return "transport";
+    return "normal";
+}
+
+const char* applet_depends_on(const char* name) noexcept
+{
+    if (!name) return nullptr;
+    if (std::strcmp(name, "site") == 0 || std::strcmp(name, "store") == 0) return "http";
+    return nullptr;
+}
+
+bool applet_has_soft_depends(const char* name) noexcept
+{
+    return name && std::strcmp(name, "iot") == 0;
+}
+
+void put_applet_meta(StrBuf& sb, const char* name) noexcept
+{
+    sb.puts(",\"kind\":");
+    sb.put_json_str(applet_kind(name));
+    sb.puts(",\"role\":");
+    sb.put_json_str(applet_role(name));
+    sb.puts(",\"version\":\"1.0.0\"");
+    if (const char* dep = applet_depends_on(name)) {
+        sb.puts(",\"dependsOn\":");
+        sb.put_json_str(dep);
+    }
+    if (applet_has_soft_depends(name)) {
+        sb.puts(",\"softDepends\":[\"mqtt\",\"coap\"]");
     }
 }
 
@@ -304,6 +345,11 @@ struct IotState {
 
 IotState g_iot{};
 
+// Shared with the whole event loop (5 KB stack): RPC reply buffers are static.
+char g_rpc_reply[1280];  ///< One RPC reply envelope (send_rpc_reply).
+char g_info_out[1152];   ///< device info / applet list / applet info JSON.
+char g_cfg_buf[512];     ///< /flash/cfg/<name>.json, read limit 512 bytes.
+
 uint32_t now_ms() noexcept
 {
     return (g_k && g_k->sys && g_k->sys->now_ms) ? g_k->sys->now_ms() : 0u;
@@ -343,6 +389,15 @@ void format_apps_object(StrBuf& sb) noexcept
     sb.put('}');
 }
 
+void format_transport_object(StrBuf& sb) noexcept
+{
+    sb.puts("{\"active\":");
+    if (g_iot.tx == kTxCoap) sb.put_json_str("coap");
+    else if (g_iot.tx == kTxMqtt) sb.put_json_str("mqtt");
+    else sb.puts("null");
+    sb.puts(",\"available\":[\"mqtt\",\"coap\"]}");
+}
+
 //--- Transport-agnostic publish helpers ---
 
 bool iot_send(const char* coap_path, const char* mqtt_topic,
@@ -369,10 +424,12 @@ void publish_attributes(const char* json, size_t len) noexcept
 
 void report_apps() noexcept
 {
-    char buf[256];
+    char buf[320];
     StrBuf sb{buf, sizeof buf};
     sb.puts("{\"apps\":");
     format_apps_object(sb);
+    sb.puts(",\"transport\":");
+    format_transport_object(sb);
     sb.put('}');
     publish_attributes(sb.data, sb.len);
 }
@@ -391,12 +448,12 @@ void report_log_config() noexcept
 
 void publish_device_info() noexcept
 {
-    char buf[512];
-    StrBuf sb{buf, sizeof buf};
+    // Use the shared reply buffer: features + transport + 8 apps exceed a 512 B stack slot.
+    StrBuf sb{g_info_out, sizeof g_info_out};
     sb.puts("{\"appName\":\"hello-stm32f4\",\"chip\":\"STM32F407\","
             "\"model\":\"STM32F407VET6\",\"vendor\":\"cogitor\","
             "\"version\":\"0.2.0\",\"protocol\":\"iot/v1\","
-            "\"features\":[\"applets\"],\"productId\":");
+            "\"features\":[\"applets\",\"rpc\",\"uart\"],\"productId\":");
     sb.put_json_str(g_k->config->iot_product());
     sb.puts(",\"deviceId\":");
     sb.put_json_str(g_k->config->iot_device());
@@ -404,6 +461,8 @@ void publish_device_info() noexcept
     sb.puts(g_iot.logs_enabled ? "true" : "false");
     sb.puts(",\"logLevel\":");
     sb.put_json_str(log_level_name(g_iot.log_level));
+    sb.puts(",\"transport\":");
+    format_transport_object(sb);
     sb.puts(",\"apps\":");
     format_apps_object(sb);
     sb.put('}');
@@ -567,12 +626,7 @@ uint8_t transport_kind_of(const char* name) noexcept
 }
 
 void schedule_tx_action(uint8_t kind, bool restart) noexcept;
-
-// The applet stack is 5 KB and shared with the whole event loop, so the RPC reply
-// buffers are static. Each is used by one handler at a time (no re-entry).
-char g_rpc_reply[1280];       ///< One RPC reply envelope (send_rpc_reply).
-char g_info_out[1152];        ///< applet info: name + state + manifest + config.
-char g_cfg_buf[512];          ///< /flash/cfg/<name>.json, read limit 512 bytes.
+void schedule_transport_set(uint8_t kind) noexcept;
 
 void send_rpc_reply(etl::string_view req_id, int code, const char* msg,
                     etl::string_view data_json = {}) noexcept
@@ -740,8 +794,7 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         static const char kCatalog[] =
             "{\"methods\":["
             "{\"name\":\"reboot\",\"label\":\"Reboot\",\"params\":[{\"name\":\"delayMs\",\"type\":\"number\",\"default\":500}]},"
-            "{\"name\":\"applet\",\"label\":\"Applets\",\"params\":[{\"name\":\"action\",\"type\":\"string\",\"default\":\"list\"},{\"name\":\"name\",\"type\":\"string\"}]},"
-            "{\"name\":\"applet-config\",\"label\":\"Applet config\",\"params\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"autostart\",\"type\":\"boolean\"}]},"
+            "{\"name\":\"applet\",\"label\":\"Applets\",\"params\":[{\"name\":\"action\",\"type\":\"string\",\"default\":\"list\"},{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"transport\",\"type\":\"string\"},{\"name\":\"config\",\"type\":\"object\"}]},"
             "{\"name\":\"led\",\"label\":\"Board LED\",\"params\":[{\"name\":\"on\",\"type\":\"boolean\"}]},"
             "{\"name\":\"cmd\",\"label\":\"Console\",\"params\":[{\"name\":\"line\",\"type\":\"string\"}]}"
             "]}";
@@ -787,8 +840,7 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
-        // Reuse the static g_info_out[1152] buffer: 8 applets already exceed 420 bytes
-        // (~445 B, up to ~720 B at 12 slots), and a truncated list is invalid JSON.
+        // Reuse g_info_out: kind/role/version for 8 applets fit under 1152 B.
         StrBuf sb{g_info_out, sizeof g_info_out};
         if (action == "list") {
             sb.puts("{\"applets\":[");
@@ -797,20 +849,17 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             for (uint32_t i = 0; i < n; ++i) {
                 KernelAppletStatus st{};
                 if (!g_k->applet->info(i, &st) || !st.name) continue;
-                const char* s = "stopped";
-                if (st.state == KERNEL_APP_RUNNING) s = "running";
-                else if (st.state == KERNEL_APP_FAILED) s = "failed";
-                else if (st.state == KERNEL_APP_MISSING) s = "missing";
                 if (!first) sb.put(',');
                 first = false;
                 sb.puts("{\"name\":");
                 sb.put_json_str(st.name);
                 sb.puts(",\"state\":");
-                sb.put_json_str(s);
+                sb.put_json_str(state_str(st.state));
                 sb.puts(",\"ram\":");
                 sb.put_u64(st.mem_bytes);
                 sb.puts(",\"refs\":");
                 sb.put_u64(st.refcount);
+                put_applet_meta(sb, st.name);
                 sb.put('}');
             }
             sb.puts("]}");
@@ -821,6 +870,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         if (action == "status") {
             sb.puts("{\"apps\":");
             format_apps_object(sb);
+            sb.puts(",\"transport\":");
+            format_transport_object(sb);
             sb.put('}');
             send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
             return;
@@ -836,15 +887,28 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             std::memcpy(name, name_sv.data(), name_sv.size());
             name[name_sv.size()] = '\0';
 
+            if (g_k->applet->state(name) == KERNEL_APP_MISSING) {
+                // Not registered and no flash image seen this boot.
+                bool known = false;
+                const uint32_t cnt0 = g_k->applet->count ? g_k->applet->count() : 0u;
+                for (uint32_t i = 0; i < cnt0; ++i) {
+                    KernelAppletStatus info{};
+                    if (g_k->applet->info(i, &info) && info.name && std::strcmp(info.name, name) == 0) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    send_rpc_reply(req_id, 404, "not installed");
+                    return;
+                }
+            }
+
             StrBuf ob{g_info_out, sizeof g_info_out};
             ob.puts("{\"name\":");
             ob.put_json_str(name);
 
-            // Runtime state from ModuleLoader.
             const KernelAppletState st_e = g_k->applet->state(name);
-            const char* st_s = (st_e == KERNEL_APP_RUNNING) ? "running" :
-                               (st_e == KERNEL_APP_FAILED)  ? "failed"  :
-                               (st_e == KERNEL_APP_MISSING) ? "missing" : "stopped";
             uint32_t ram = 0, refs = 0;
             const uint32_t cnt = g_k->applet->count ? g_k->applet->count() : 0u;
             for (uint32_t i = 0; i < cnt; ++i) {
@@ -856,13 +920,13 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                 }
             }
             ob.puts(",\"state\":");
-            ob.put_json_str(st_s);
+            ob.put_json_str(state_str(st_e));
             ob.puts(",\"ram\":");
             ob.put_u64(ram);
             ob.puts(",\"refs\":");
             ob.put_u64(refs);
+            put_applet_meta(ob, name);
 
-            // Read /flash/apps/<name>.json manifest if present.
             if (g_k->fs && g_k->fs->open_read && g_k->fs->read_at && g_k->fs->close_read) {
                 char mpath[32];
                 StrBuf mp{mpath, sizeof mpath};
@@ -870,8 +934,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                 mp.puts(name);
                 mp.puts(".json");
                 uint32_t msz = 0;
-                if (g_k->fs->open_read(KERNEL_VOL_FLASH, mp.data, &msz) && msz > 0 && msz < 440u) {
-                    char mbuf[448];
+                if (g_k->fs->open_read(KERNEL_VOL_FLASH, mp.data, &msz) && msz > 0 && msz < 600u) {
+                    char mbuf[600];
                     const int mn = g_k->fs->read_at(KERNEL_VOL_FLASH, 0, reinterpret_cast<uint8_t*>(mbuf), msz);
                     g_k->fs->close_read(KERNEL_VOL_FLASH);
                     if (mn > 0) {
@@ -882,7 +946,6 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                     g_k->fs->close_read(KERNEL_VOL_FLASH);
                 }
 
-                // Read /flash/cfg/<name>.json config if present.
                 char cpath[32];
                 StrBuf cp{cpath, sizeof cpath};
                 cp.puts("cfg/");
@@ -898,6 +961,13 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                     }
                 } else if (csz > 0) {
                     g_k->fs->close_read(KERNEL_VOL_FLASH);
+                } else if (std::strcmp(name, "iot") == 0) {
+                    // Live iot config when the file is missing.
+                    ob.puts(",\"config\":{\"logsEnabled\":");
+                    ob.puts(g_iot.logs_enabled ? "true" : "false");
+                    ob.puts(",\"logLevel\":");
+                    ob.put_json_str(log_level_name(g_iot.log_level));
+                    ob.put('}');
                 }
             }
 
@@ -906,8 +976,118 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             return;
         }
 
-        if (action != "start" && action != "stop" && action != "restart" && action != "remove") {
-            send_rpc_reply(req_id, 400, "invalid action (use list|info|status|start|stop|restart|remove)");
+        if (action == "transport.set") {
+            etl::string_view tx_sv;
+            if (!json_get_string(params, "transport", tx_sv) ||
+                (tx_sv != "coap" && tx_sv != "mqtt")) {
+                send_rpc_reply(req_id, 400, "bad value");
+                return;
+            }
+            const uint8_t want = (tx_sv == "coap") ? kTxCoap : kTxMqtt;
+            if (g_iot.tx == want) {
+                send_rpc_reply(req_id, 0, "ok");
+                return;
+            }
+            // Hot-switch without reboot (STM32 can unload the old transport applet).
+            // Reply first: the current transport may carry this RPC.
+            send_rpc_reply(req_id, 0, "scheduled");
+            schedule_transport_set(want);
+            return;
+        }
+
+        if (action == "config-get") {
+            etl::string_view name_sv;
+            if (!json_get_string(params, "name", name_sv) || !valid_applet_name(name_sv)) {
+                send_rpc_reply(req_id, 400, "invalid applet name");
+                return;
+            }
+            char name[16];
+            std::memcpy(name, name_sv.data(), name_sv.size());
+            name[name_sv.size()] = '\0';
+            if (std::strcmp(name, "iot") == 0) {
+                sb.puts("{\"logsEnabled\":");
+                sb.puts(g_iot.logs_enabled ? "true" : "false");
+                sb.puts(",\"logLevel\":");
+                sb.put_json_str(log_level_name(g_iot.log_level));
+                sb.put('}');
+                send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
+                return;
+            }
+            send_rpc_reply(req_id, 0, "ok", etl::string_view("{}"));
+            return;
+        }
+
+        if (action == "config-set") {
+            etl::string_view name_sv;
+            if (!json_get_string(params, "name", name_sv) || !valid_applet_name(name_sv)) {
+                send_rpc_reply(req_id, 400, "invalid applet name");
+                return;
+            }
+            char name[16];
+            std::memcpy(name, name_sv.data(), name_sv.size());
+            name[name_sv.size()] = '\0';
+            etl::string_view cfg_raw;
+            if (!json_find_raw(params, "config", cfg_raw) || cfg_raw.empty() || cfg_raw.front() != '{') {
+                send_rpc_reply(req_id, 400, "bad value");
+                return;
+            }
+            if (std::strcmp(name, "iot") != 0) {
+                send_rpc_reply(req_id, 400, "unknown property");
+                return;
+            }
+            // Metrics/ota keys from embed images are unknown on this firmware.
+            etl::string_view junk;
+            if (json_find_raw(cfg_raw, "metricsEnabled", junk) ||
+                json_find_raw(cfg_raw, "metricsPeriodS", junk) ||
+                json_find_raw(cfg_raw, "otaEnabled", junk) ||
+                json_find_raw(cfg_raw, "ntpEnabled", junk) ||
+                json_find_raw(cfg_raw, "attrsEnabled", junk)) {
+                send_rpc_reply(req_id, 400, "unknown property");
+                return;
+            }
+            bool changed = false;
+            bool en = false;
+            if (json_get_bool(cfg_raw, "logsEnabled", en)) {
+                if (en != g_iot.logs_enabled) { g_iot.logs_enabled = en; changed = true; }
+            }
+            etl::string_view lv_sv;
+            KernelLogLevel lv = KERNEL_LOG_INFO;
+            if (json_get_string(cfg_raw, "logLevel", lv_sv)) {
+                if (!parse_log_level(lv_sv, lv)) {
+                    send_rpc_reply(req_id, 400, "bad value");
+                    return;
+                }
+                if (lv != g_iot.log_level) {
+                    g_iot.log_level = lv;
+                    if (g_k && g_k->log && g_k->log->set_level) g_k->log->set_level(lv);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                save_iot_cfg();
+                report_log_config();
+            }
+            sb.puts("{\"logsEnabled\":");
+            sb.puts(g_iot.logs_enabled ? "true" : "false");
+            sb.puts(",\"logLevel\":");
+            sb.put_json_str(log_level_name(g_iot.log_level));
+            sb.put('}');
+            send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
+            return;
+        }
+
+        if (action == "create") {
+            send_rpc_reply(req_id, 501, "not implemented");
+            return;
+        }
+        if (action == "update") {
+            send_rpc_reply(req_id, 501, "not implemented");
+            return;
+        }
+
+        if (action != "start" && action != "stop" && action != "restart" &&
+            action != "remove" && action != "destroy") {
+            send_rpc_reply(req_id, 400, "unknown action");
             return;
         }
 
@@ -920,12 +1100,20 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
         std::memcpy(name, name_sv.data(), name_sv.size());
         name[name_sv.size()] = '\0';
 
-        if ((action == "stop" || action == "restart" || action == "remove") && std::strcmp(name, "iot") == 0) {
-            send_rpc_reply(req_id, 409, "cannot stop iot via iot rpc");
+        if ((action == "stop" || action == "restart" || action == "remove" || action == "destroy") &&
+            std::strcmp(name, "iot") == 0) {
+            send_rpc_reply(req_id, 409, "always on");
             return;
         }
 
-        if (action == "remove") {
+        // Transports: UI uses Switch transport → transport.set, not start/stop.
+        if (transport_kind_of(name) != kTxNone &&
+            (action == "start" || action == "stop" || action == "restart")) {
+            send_rpc_reply(req_id, 409, "use transport.set");
+            return;
+        }
+
+        if (action == "remove" || action == "destroy") {
             if (g_k->applet->state(name) == KERNEL_APP_RUNNING) {
                 send_rpc_reply(req_id, 409, "stop applet before remove");
                 return;
@@ -936,20 +1124,17 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             pb.puts(name);
             pb.puts(".app");
             if (!g_k->fs || !g_k->fs->remove || !g_k->fs->remove(KERNEL_VOL_FLASH, pb.data)) {
-                send_rpc_reply(req_id, 404, "remove failed");
+                send_rpc_reply(req_id, 404, "not installed");
                 return;
             }
+            // Best-effort: also drop the companion manifest.
+            char jpath[32];
+            StrBuf jb{jpath, sizeof jpath};
+            jb.puts("apps/");
+            jb.puts(name);
+            jb.puts(".json");
+            if (g_k->fs->remove) (void)g_k->fs->remove(KERNEL_VOL_FLASH, jb.data);
             send_rpc_reply(req_id, 0, "ok");
-            return;
-        }
-
-        // A transport can be the applet that delivered this very request (CoAP observe,
-        // MQTT publish). Unloading it here would free the code we are running in: reply
-        // first, then stop/restart from the event loop.
-        const uint8_t tx_kind = transport_kind_of(name);
-        if (tx_kind != kTxNone && (action == "stop" || action == "restart")) {
-            send_rpc_reply(req_id, 0, "scheduled");
-            schedule_tx_action(tx_kind, action == "restart");
             return;
         }
 
@@ -972,18 +1157,10 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
 
         sb.puts("{\"apps\":");
         format_apps_object(sb);
+        sb.puts(",\"transport\":");
+        format_transport_object(sb);
         sb.put('}');
         publish_attributes(sb.data, sb.len);
-        send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
-        return;
-    }
-
-    if (method == "applet-config") {
-        char data[160];
-        StrBuf sb{data, sizeof data};
-        sb.puts("{\"autostart\":");
-        format_apps_object(sb);
-        sb.put('}');
         send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
         return;
     }
@@ -1485,36 +1662,46 @@ void on_app_chg(KernelEvent, const void* arg, void*) noexcept
     schedule_connect_in(50u);
 }
 
-/// Deferred stop / restart of a transport applet (see the applet RPC branch).
+/// Deferred transport.set: unload the other transport and attach the requested one.
 void on_tx_action(void*) noexcept
 {
     g_iot.tx_action_tid = 0;
-    const uint8_t kind = g_iot.tx_action_kind;
-    if (kind == kTxNone || !g_k || !g_k->applet) return;
+    const uint8_t want = g_iot.tx_action_kind;
+    if (want == kTxNone || !g_k || !g_k->applet) return;
 
-    const char* name = tx_name(kind);
-    const bool was_attached = (g_iot.tx == kind);
+    g_iot.prefer_coap = (want == kTxCoap);
     char err[48] = {};
-    if (g_iot.tx_action_restart) {
-        // Same transport comes back: drop the pointers first, then reload and reattach.
-        if (was_attached) detach_transport();
-        if (applet_running(name)) g_k->applet->unload(name, err, sizeof err);
-        g_k->applet->load(name, err, sizeof err);
-        if (was_attached) {
-            if (attach_transport(kind)) schedule_connect_in(50u);
-            else schedule_reconnect();
-        }
+
+    // Drop the current session first so the RPC reply has left the wire.
+    if (g_iot.tx != kTxNone && g_iot.tx != want) {
+        g_iot.excluded_tx = g_iot.tx;
+        const char* old_name = tx_name(g_iot.tx);
+        detach_transport();
+        if (applet_running(old_name)) (void)g_k->applet->unload(old_name, err, sizeof err);
+    } else if (g_iot.tx == want) {
+        return;
+    }
+
+    if (attach_transport(want)) {
+        schedule_connect_in(50u);
+        report_apps();
     } else {
-        // Stop: the APP_CHG handler detaches and attaches the other transport.
-        g_k->applet->unload(name, err, sizeof err);
+        on_tx_load_failed();
     }
 }
 
 void schedule_tx_action(uint8_t kind, bool restart) noexcept
 {
+    // Kept for call sites that still pass restart; transport.set uses schedule_transport_set.
+    (void)restart;
+    schedule_transport_set(kind);
+}
+
+void schedule_transport_set(uint8_t kind) noexcept
+{
     if (!g_k || !g_k->loop || !g_k->loop->timer_add) return;
     g_iot.tx_action_kind    = kind;
-    g_iot.tx_action_restart = restart;
+    g_iot.tx_action_restart = false;
     if (g_iot.tx_action_tid > 0 && g_k->loop->timer_cancel) g_k->loop->timer_cancel(g_iot.tx_action_tid);
     // Long enough for the RPC reply to leave through the transport that is about to stop.
     g_iot.tx_action_tid = g_k->loop->timer_add(400u, 0, on_tx_action, nullptr);
