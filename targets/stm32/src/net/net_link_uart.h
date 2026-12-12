@@ -19,6 +19,8 @@
  */
 class NetLinkUart {
 public:
+    NetLinkUart() noexcept;
+
     /** @brief Enable clocks, route PB10/PB11, arm DMA RX and become the ISR target. */
     void init() noexcept;
 

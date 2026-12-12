@@ -31,6 +31,24 @@ public:
         const char* content_encoding = nullptr; ///< Content-Encoding value (e.g. "gzip"), or nullptr.
     };
 
+    /** @brief Gateway state the status JSON describes. */
+    struct Status {
+        const char* ssid        = "";  ///< SSID the C3 is associated with, or "".
+        const char* ip          = "";  ///< Station IP, or "".
+        uint32_t    uart_baud   = 0;   ///< Negotiated netlink rate, bit/s.
+        bool        led         = false;
+        bool        associated  = false; ///< Wi-Fi L2 up.
+        bool        link_ready  = false; ///< HELLO handshake completed.
+        int32_t     rssi        = 0;   ///< dBm, 0 when not associated.
+        uint8_t     channel     = 0;
+        uint32_t    crc_errors  = 0;
+        uint32_t    uptime_s    = 0;
+        uint32_t    heap_free   = 0;   ///< Bytes.
+        uint16_t    cpu_permille = 0;  ///< CPU load, 0..1000.
+        uint16_t    apps_running = 0;
+        uint16_t    apps_total   = 0;
+    };
+
     /**
      * @brief Indicator state an action leaves behind.
      * @param[in] action The action from a routed request.
@@ -50,21 +68,18 @@ public:
      * @brief Route one request and render its answer.
      *
      * Generated JSON describes the state AFTER the returned action, so the caller
-     * applies the action to the same @p led_now value it passed in. A body that
+     * applies the action to the same @p st.led value it filled in. A body that
      * does not fit @p scratch yields a 500 response instead of truncated JSON.
      *
-     * @param[in] path        Request target from EspAt::http_get_path.
-     * @param[in] led_now     Indicator state before the request.
-     * @param[in] ssid        Access point name reported by the status JSON.
-     * @param[in] ip          Station IP reported by the status JSON and /ip.
-     * @param[in] uart_baud   Current ESP link rate in bit/s, reported by the status JSON.
+     * @param[in] path        Request target.
+     * @param[in] st          Gateway snapshot for the status JSON.
      * @param[out] scratch    Buffer for generated bodies.
      * @param[in] scratch_cap Capacity of @p scratch.
      * @return The response; unknown paths give the HTML 404 page. The site itself
      *         (including "/") is not routed here: the site applet serves it.
      */
-    static Response dispatch(const char* path, bool led_now, const char* ssid, const char* ip,
-                             uint32_t uart_baud, char* scratch, uint16_t scratch_cap);
+    static Response dispatch(const char* path, const Status& st,
+                             char* scratch, uint16_t scratch_cap);
 };
 
 #endif

@@ -91,6 +91,8 @@ struct IotTestHost {
     KernelNetApi    net_api{};
     KernelCryptoApi crypto_api{};
     KernelAppletApi app_api{};
+    KernelNetCtlApi netctl_api{};
+    KernelNetCtlStatus netctl{};
     KernelApi       root_api{};
 
     KernelLogSink   sink = nullptr;
@@ -158,6 +160,22 @@ struct IotTestHost {
         app_api.count = []() { return active->loader.count(); };
         app_api.info  = [](uint32_t i, KernelAppletStatus* s) { return active->loader.info(i, s) ? 1 : 0; };
 
+        netctl_api.status = [](KernelNetCtlStatus* out) {
+            *out = active->netctl;
+            return 1;
+        };
+        netctl.baud       = 2666667;
+        netctl.ready      = 1;
+        netctl.associated = 1;
+        netctl.has_ip     = 1;
+        netctl.channel    = 6;
+        netctl.rssi       = -54;
+        netctl.crc_errors = 3;
+        netctl.oversize   = 1;
+        netctl.rx_frames  = 1234;
+        netctl.tx_frames  = 1200;
+        std::memcpy(netctl.ssid, "lab", 4);
+
         root_api.abi    = KERNEL_ABI;
         root_api.sys    = &sys_api;
         root_api.loop   = &loop_api;
@@ -168,6 +186,7 @@ struct IotTestHost {
         root_api.net    = &net_api;
         root_api.crypto = &crypto_api;
         root_api.applet = &app_api;
+        root_api.netctl = &netctl_api;
 
         kernel::ModuleLoader::Config mc{};
         mc.kernel_api = &root_api;
@@ -463,6 +482,33 @@ TEST_CASE("iot.app over mqtt.app: connects, subscribes, and serves led RPC") {
     const uint8_t connack[] = {0x20, 0x03, 0x00, 0x00, 0x00};
     h.mux.on_driver_recv(h.drv.last_open_id, connack, sizeof connack);
     CHECK(h.drv.sent.size() >= 5);
+
+    // Telemetry now carries Wi-Fi radio and netlink health from the C3 snapshot.
+    auto find_json = [&](const char* marker, std::string& out) {
+        for (const auto& p : h.drv.sent) {
+            const std::string raw(reinterpret_cast<const char*>(p.data.data()), p.data.size());
+            const size_t at = raw.find(marker);
+            if (at == std::string::npos) continue;
+            const size_t end = raw.rfind('}');
+            if (end == std::string::npos || end <= at) continue;
+            out = raw.substr(at, end - at + 1);
+            return true;
+        }
+        return false;
+    };
+    std::string core_t;
+    REQUIRE(find_json("{\"uptimeSeconds\"", core_t));
+    CHECK(core_t.find("\"wifiRssiDbm\":-54") != std::string::npos);
+    CHECK(core_t.size() < 256);
+    std::string link_t;
+    REQUIRE(find_json("{\"linkReady\"", link_t));
+    CHECK(link_t.find("\"linkReady\":true") != std::string::npos);
+    CHECK(link_t.find("\"linkBaud\":2666667") != std::string::npos);
+    CHECK(link_t.find("\"linkCrcErrors\":3") != std::string::npos);
+    CHECK(link_t.find("\"linkOversize\":1") != std::string::npos);
+    CHECK(link_t.find("\"wifiChannel\":6") != std::string::npos);
+    CHECK(link_t.find("\"wifiSsid\":\"lab\"") != std::string::npos);
+    CHECK(link_t.size() < 256);
 
     // Inject MQTT RPC on v1/me/r/req -> led on!
     uint8_t pub[128];

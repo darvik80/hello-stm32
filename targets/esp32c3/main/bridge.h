@@ -35,8 +35,15 @@ public:
 private:
     static constexpr uint32_t kHelloPeriodMs = 500u;
     static constexpr uint32_t kSilenceMs     = 3000u;
-    static constexpr uint32_t kPingPeriodMs  = 5000u;
+    static constexpr uint32_t kPingPeriodMs  = 1000u;
     static constexpr uint32_t kReconnectMs   = 5000u;
+    // A rate switch is a two-sided operation: if no HELLO_ACK completes within
+    // this grace period, fall back to the default rate so the peer can reach us
+    // again. Without it a failed switch would strand both ends on one rate.
+    static constexpr uint32_t kBaudGraceMs   = 2500u;
+    // Absolute credit windows: re-granting on a timer recovers the window after
+    // a frame lost on the wire, which would otherwise starve the peer.
+    static constexpr uint32_t kWindowRefreshMs = 500u;
     static constexpr uint16_t kFeatures =
         netlink::kFeatureBaud | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta;
 
@@ -68,6 +75,7 @@ private:
     void enter_ready() noexcept;
     void reset_link(bool switch_to_default_baud) noexcept;
     void report_wifi(bool up, uint8_t reason) noexcept;
+    void hook_sta_rx() noexcept;
 
     bool send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
                     uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
@@ -98,9 +106,11 @@ private:
     uint32_t last_rx_ms_ = 0;
     uint32_t last_hello_ms_ = 0;
     uint32_t last_ping_ms_ = 0;
+    uint32_t last_window_ms_ = 0;
     uint32_t last_wifi_poll_ms_ = 0;
     uint32_t last_reconnect_ms_ = 0;
     uint32_t last_ping_token_ = 0;
+    uint32_t baud_set_ms_ = 0;
     uint32_t rtt_us_ = 0;
     uint32_t resets_ = 0;
     uint32_t frames_ = 0;

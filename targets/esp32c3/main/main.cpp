@@ -17,6 +17,7 @@ Bridge   g_bridge;
 
 void bridge_task(void*) noexcept
 {
+    ESP_LOGI(kTag, "netlink task running, UART1 %lu bit/s", static_cast<unsigned long>(g_uart.baud()));
     g_bridge.run();
 }
 
@@ -46,5 +47,7 @@ extern "C" void app_main()
     g_bridge.init(&g_uart, &g_wifi);
     log_forward_start(&g_bridge);
 
-    xTaskCreate(&bridge_task, "netlink", 8192, nullptr, 5, nullptr);
+    if (xTaskCreate(&bridge_task, "netlink", 8192, nullptr, 5, nullptr) != pdPASS) {
+        ESP_LOGE(kTag, "cannot start the netlink task");
+    }
 }

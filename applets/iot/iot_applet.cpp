@@ -500,6 +500,12 @@ void publish_telemetry() noexcept
         sb.puts(",\"wifiIp\":");
         sb.put_json_str(g_k->net->ip());
     }
+    KernelNetCtlStatus nst{};
+    const bool have_netctl = g_k->netctl && g_k->netctl->status && g_k->netctl->status(&nst);
+    if (have_netctl && nst.associated) {
+        sb.puts(",\"wifiRssiDbm\":");
+        sb.put_i64(nst.rssi);
+    }
     sb.put('}');
 
     iot_send("/v1/t", "v1/me/t", sb.data, sb.len, false);
@@ -532,6 +538,35 @@ void publish_telemetry() noexcept
     if (!first) {
         sb2.put('}');
         iot_send("/v1/t", "v1/me/t", sb2.data, sb2.len, false);
+    }
+
+    // Third compact packet (< 256 B): netlink health and Wi-Fi radio, which only
+    // the C3 can report (RSSI, channel, SSID).
+    if (have_netctl) {
+        char buf3[256];
+        StrBuf sb3{buf3, sizeof buf3};
+        sb3.puts("{\"linkReady\":");
+        sb3.puts(nst.ready ? "true" : "false");
+        sb3.puts(",\"linkBaud\":");
+        sb3.put_u64(nst.baud);
+        sb3.puts(",\"linkCrcErrors\":");
+        sb3.put_u64(nst.crc_errors);
+        sb3.puts(",\"linkOversize\":");
+        sb3.put_u64(nst.oversize);
+        sb3.puts(",\"linkRxFrames\":");
+        sb3.put_u64(nst.rx_frames);
+        sb3.puts(",\"linkTxFrames\":");
+        sb3.put_u64(nst.tx_frames);
+        if (nst.associated) {
+            sb3.puts(",\"wifiChannel\":");
+            sb3.put_u64(nst.channel);
+            if (nst.ssid[0] != 0) {
+                sb3.puts(",\"wifiSsid\":");
+                sb3.put_json_str(reinterpret_cast<const char*>(nst.ssid));
+            }
+        }
+        sb3.put('}');
+        iot_send("/v1/t", "v1/me/t", sb3.data, sb3.len, false);
     }
 }
 

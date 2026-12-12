@@ -40,7 +40,22 @@ constexpr uint8_t  kDelimiter      = 0x00u;
 
 constexpr uint16_t kDefaultMaxFrame = 1520u;  ///< Advertised in HELLO; receiver buffer limit.
 constexpr uint32_t kDefaultBaud     = 460800u;///< Link rate after the boot handshake.
-constexpr uint32_t kFastBaud        = 1500000u;///< Optional confirmed rate.
+// Link rates in descending order. The STM32 walks the ladder from the top on
+// upgrade: a tier is kept only if the switch handshake and the integrity probe
+// succeed, and a failed tier sticks to the next one below it. Tiers are the
+// exact divisors of the 42 MHz USART3 clock: OVER16 above 2.625 Mbaud, OVER8
+// down to fCK/8.
+constexpr uint32_t kBaudLadder[]    = {4666667u, 4200000u, 2625000u, 1500000u};
+constexpr size_t   kBaudLadderCount = sizeof(kBaudLadder) / sizeof(kBaudLadder[0]);
+
+/** @brief true when @p rate is an allowed post-handshake line rate. */
+constexpr bool is_link_baud(uint32_t rate) noexcept
+{
+    if (rate == kDefaultBaud) return true;
+    for (size_t i = 0; i < kBaudLadderCount; ++i)
+        if (rate == kBaudLadder[i]) return true;
+    return false;
+}
 constexpr uint32_t kRxWindowBytes   = 4096u;  ///< Credit the STM32 grants the C3.
 
 /** @brief Frame kind. */
@@ -168,8 +183,9 @@ struct EvtUp {
     uint8_t  bssid[6];  ///< Access point BSSID.
     uint8_t  ssid_len;  ///< 0..32.
     char     ssid[32];  ///< Not NUL-terminated.
+    uint8_t  sta_mac[6];///< Station address the AP associates with.
 };
-static_assert(sizeof(EvtUp) == 41u, "EvtUp is part of the wire contract");
+static_assert(sizeof(EvtUp) == 47u, "EvtUp is part of the wire contract");
 
 /** @brief OTA_BEGIN payload. */
 struct OtaBegin {

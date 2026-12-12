@@ -47,6 +47,17 @@ err_t wifi_netif_init(struct netif* nif) noexcept
     nif->mtu        = 1500;
     nif->hwaddr_len = 6;
     nif->flags      = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP;
+
+    // The MAC must be a valid unicast address: the AP drops bridged frames
+    // whose source is all zeros. Derive it from the factory UID, with the
+    // locally-administered bit set.
+    const volatile uint32_t* uid = reinterpret_cast<const volatile uint32_t*>(0x1FFF7A10u);
+    nif->hwaddr[0] = 0x02;
+    nif->hwaddr[1] = static_cast<uint8_t>(uid[0] >> 8);
+    nif->hwaddr[2] = static_cast<uint8_t>(uid[0]);
+    nif->hwaddr[3] = static_cast<uint8_t>(uid[1] >> 16);
+    nif->hwaddr[4] = static_cast<uint8_t>(uid[1] >> 8);
+    nif->hwaddr[5] = static_cast<uint8_t>(uid[1]);
     return ERR_OK;
 }
 

@@ -10,6 +10,7 @@
 #include "lwip/sys.h"
 #include "lwip/timeouts.h"
 #include "log.h"
+#include "net/dns_resolve_policy.h"
 #include "net/net_if_select.h"
 #include "netif/ethernet.h"
 
@@ -19,12 +20,41 @@ namespace {
 
 LwipNetDriver* g_driver = nullptr;
 
-constexpr uint32_t kResolveTimeoutMs = 10000u;
 constexpr uint32_t kConnectTimeoutMs = 10000u;
 constexpr uint32_t kSendTimeoutMs    = 5000u;
 constexpr uint32_t kStatsPeriodMs    = 30000u;
+// After a baud switch the link must stay clean this long before the tier counts
+// as reliable; any CRC/oversize or link loss in the window drops one tier.
+constexpr uint32_t kBaudSettleMs     = 15000u;
 
 uint32_t ticks() noexcept { return kernel::rtos::ticks_ms(); }
+
+bool dns_server_configured() noexcept
+{
+    // lwIP itself refuses to resolve when server 0 is unset, so mirror that.
+    return !ip_addr_isany(dns_getserver(0));
+}
+
+void log_dns_fail(const char* host, DnsFail fail, uint32_t elapsed_ms) noexcept
+{
+    switch (fail) {
+    case DnsFail::NoServer:
+        LOG_WARN("net", "DNS: %s not resolved: no DNS server (DHCP option 6 missing)", host);
+        break;
+    case DnsFail::LinkDown:
+        LOG_WARN("net", "DNS: %s not resolved: wl0 link down", host);
+        break;
+    case DnsFail::LinkLost:
+        LOG_WARN("net", "DNS: %s not resolved: link dropped during the lookup", host);
+        break;
+    case DnsFail::Timeout:
+        LOG_WARN("net", "DNS: %s not resolved: no answer in %lu ms", host,
+                 static_cast<unsigned long>(elapsed_ms));
+        break;
+    case DnsFail::None:
+        break;
+    }
+}
 
 uint8_t id_of(void* arg) noexcept
 {
@@ -68,7 +98,17 @@ void LwipNetDriver::s_wifi_cb(bool up, void* ctx) noexcept
 void LwipNetDriver::on_wifi(bool up) noexcept
 {
     associated_ = up;
-    if (!up) {
+    if (up) {
+        // The C3 transmits with its station address and the AP drops frames
+        // sourced elsewhere, so the bridged netif must reuse that address (the
+        // UID-derived one in wifi_netif_init only covers the C3-less case).
+        const uint8_t* mac = netlink_.wifi_up().sta_mac;
+        const uint8_t or_all = static_cast<uint8_t>(mac[0] | mac[1] | mac[2] |
+                                                    mac[3] | mac[4] | mac[5]);
+        if (or_all != 0 && (mac[0] & 0x01u) == 0) {
+            std::memcpy(wl0_.hwaddr, mac, 6);
+        }
+    } else {
         netlink_.poll();
     }
 }
@@ -191,23 +231,39 @@ bool LwipNetDriver::resolve(const char* host, ip_addr_t& out) noexcept
         return true;
     }
 
+    const DnsFail start_fail =
+        dns_start_fail(netif_is_link_up(&wl0_), dns_server_configured());
+    if (start_fail != DnsFail::None) {
+        log_dns_fail(host, start_fail, 0);
+        return false;
+    }
+
     dns_ctx_.done = false;
     dns_ctx_.result = -1;
     const err_t started = dns_gethostbyname(host, &dns_ctx_.addr, &LwipNetDriver::s_dns_done, &dns_ctx_);
-    if (started == ERR_INPROGRESS) {
-        const uint32_t start = ticks();
-        while (!dns_ctx_.done) {
-            pump_all();
-            if (ticks() - start >= kResolveTimeoutMs) return false;
-            kernel::rtos::sleep_ms(5);
-        }
-    } else if (started != ERR_OK) {
-        LOG_WARN("net", "DNS: %s failed", host);
+    if (started == ERR_OK) {
+        // A cached answer is copied to dns_ctx_.addr and no callback is invoked.
+        out = dns_ctx_.addr;
+        return true;
+    }
+    if (started != ERR_INPROGRESS) {
+        LOG_WARN("net", "DNS: %s failed to start (%d)", host, static_cast<int>(started));
         return false;
     }
-    if (!dns_ctx_.done || dns_ctx_.result != ERR_OK) {
-        LOG_WARN("net", "DNS: cannot resolve %s", host);
-        return false;
+
+    const uint32_t start = ticks();
+    bool link_lost = false;
+    while (!dns_ctx_.done) {
+        pump_all();
+        if (!netif_is_link_up(&wl0_)) link_lost = true;
+        if (ticks() - start >= kDnsResolveDeadlineMs) {
+            log_dns_fail(host, dns_deadline_fail(link_lost), kDnsResolveDeadlineMs);
+            return false;
+        }
+        kernel::rtos::sleep_ms(5);
+    }
+    if (dns_ctx_.result != ERR_OK) {
+        return false; // s_dns_done already logged the resolver's verdict.
     }
     out = dns_ctx_.addr;
     return true;
@@ -847,20 +903,24 @@ void LwipNetDriver::run()
     LOG_INFO("net", "lwIP 2.2 raw API, eth0 stub + wl0 bridge");
 
     for (;;) {
-        const uint32_t now = ticks();
-
         netlink_.poll();
+
+        // Timestamp after poll: a frame handled there advances last_rx, and a
+        // stale now would make the silence subtraction wrap around.
+        const uint32_t now = ticks();
         netlink_.tick(now);
         if (pending_cmd_) process_cmd();
 
         if (associated_ != netif_is_link_up(&wl0_)) {
             if (associated_) {
                 netif_set_link_up(&wl0_);
-                if (!dhcp_started_) {
-                    dhcp_started_ = dhcp_start(&wl0_) == ERR_OK;
-                } else {
-                    dhcp_network_changed_link_up(&wl0_);
+                // Each association carries a fresh C3 station address (applied
+                // in on_wifi), so the DHCP client starts over with it.
+                if (dhcp_started_) {
+                    dhcp_release_and_stop(&wl0_);
+                    dhcp_started_ = false;
                 }
+                dhcp_started_ = dhcp_start(&wl0_) == ERR_OK;
                 LOG_INFO("net", "wl0 link up");
             } else {
                 netif_set_link_down(&wl0_);
@@ -884,7 +944,26 @@ void LwipNetDriver::run()
                 fast_baud_tried_ = false;
             } else if (now - ready_since_ms_ >= 5000u && !fast_baud_tried_) {
                 fast_baud_tried_ = true;
-                netlink_.upgrade_baud();
+                if (netlink_.upgrade_baud()) {
+                    baud_settle_until_ms_ = now + kBaudSettleMs;
+                    baud_crc_at_settle_ = netlink_.crc_errors();
+                    baud_oversize_at_settle_ = netlink_.oversize();
+                }
+            }
+
+            if (baud_settle_until_ms_ != 0) {
+                const bool noisy = netlink_.crc_errors() != baud_crc_at_settle_ ||
+                                   netlink_.oversize() != baud_oversize_at_settle_;
+                if (noisy) {
+                    LOG_WARN("net", "baud tier unstable (crc +%lu, oversize +%lu), stepping down",
+                             static_cast<unsigned long>(netlink_.crc_errors() - baud_crc_at_settle_),
+                             static_cast<unsigned long>(netlink_.oversize() - baud_oversize_at_settle_));
+                    baud_settle_until_ms_ = 0;
+                    ready_since_ms_ = 0;
+                    netlink_.demote_baud();
+                } else if (now >= baud_settle_until_ms_) {
+                    baud_settle_until_ms_ = 0;
+                }
             }
 
             if (now - last_stats_ms_ >= kStatsPeriodMs) {
@@ -897,6 +976,11 @@ void LwipNetDriver::run()
                 last_stats_ms_ = now;
             }
         } else {
+            if (baud_settle_until_ms_ != 0) {
+                LOG_WARN("net", "link dropped inside the baud settle window, stepping down");
+                baud_settle_until_ms_ = 0;
+                netlink_.demote_baud();
+            }
             ready_since_ms_ = 0;
             last_stats_ms_ = 0;
         }

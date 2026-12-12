@@ -13,6 +13,7 @@
 ## Структура репозитория
 
 ```
+CMakeLists.txt      общий entry point: собирает все target из корня репозитория
 targets/stm32/      прошивка hello_rtos: src/ (микроядро и транспорт), cmake/, cmsis/, ld/, пресеты
 applets/            загружаемые образы .app: runtime/, uart/, http/, site/, store/, coap/, mqtt/, iot/, rpc/
 targets/esp32c3/    прошивка моста 802.3 для ESP32-C3 (проект ESP-IDF)
@@ -22,7 +23,7 @@ tools/              сборка апплетов, публикация, про�
 docs/ site/ third_party/
 ```
 
-Каждый target собирается независимо: у `targets/stm32` свои пресеты CMake, `targets/esp32c3` — проект ESP-IDF, `tests` — свой проект. Корень репозитория CMake-проектом не является.
+Каждый target сохраняет собственную сборку: у `targets/stm32` свои пресеты CMake и кросс-тулчейн, `targets/esp32c3` — проект ESP-IDF, `tests` — сборка хостовым компилятором. Корневой проект сам ничего не компилирует: он оркестрирует эти три сборки (`firmware`, `host-tests`, `esp32c3`) и служит единой точкой входа.
 
 ---
 
@@ -48,7 +49,7 @@ docs/ site/ third_party/
 
 * **`rtos`** — `rtos.{h,cpp}` + `rtos_port_cm4f.S`: `PendSV` с ленивым сохранением FPU, приоритетный битмап до 8 потоков, `Event`, `Mutex`, `sleep_ms`, `stack_unused_bytes`, `cpu_permille`.
 * **`EventLoop`** — одноразовые и периодические таймеры, `post()`-колбэки, шина событий (`KERNEL_EVT_NET_UP`, `KERNEL_EVT_NET_DOWN`, `KERNEL_EVT_APP_CHG`).
-* **`NetMux` + `LwipNetDriver`** — до 8 TCP/UDP-сокетов через lwIP 2.2 на самом STM32. Кадры 802.3 ходят по netlink-протоколу (COBS + CRC-32C, кредиты в байтах) через USART3 к ESP32-C3; тот прозрачно мостит их в Wi-Fi STA. `eth0` — заглушка под будущий PHY: линк всегда опущен, трафик идёт через `wl0`.
+* **`NetMux` + `LwipNetDriver`** — до 8 TCP/UDP-сокетов через lwIP 2.2 на самом STM32. Кадры 802.3 ходят по netlink-протоколу (COBS + CRC-32C, кредиты в байтах) через USART3 к ESP32-C3; тот прозрачно мостит их в Wi-Fi STA. `eth0` — заглушка под будущий PHY: линк всегда опущен, трафик идёт через `wl0`. После handshake скорость линии поднимается лестницей точных делителей (1,5 → 2,625 → 4,2 → 4,67 Мбод): ступень принимается только после нового handshake и зонда целостности (серия PING/PONG с крупной нагрузкой), а CRC-ошибки или потеря линка в 15-секундном окне стабилизации снимают её до следующей вниз; подъём повторяется после каждой перезагрузки C3.
 * **`KernelCrypto`** — mbedTLS 3.6.8 (пул 20 КБ в CCMRAM), аппаратный RNG, SHA-256, HMAC, AES-128-CCM, `tls_wrap()` для **DTLS 1.2 PSK** и **TLS 1.2 PSK**.
 * **`ModuleLoader`** — загрузка `.app` с флеша, CRC-32, релокация `R_ARM_ABS32`, разрешение зависимостей, подсчёт ссылок, `get_function()`, список автозапуска `apps/autostart.txt`. Выгрузка при ненулевом счётчике ссылок отклоняется. После смены состояния апплета шина событий получает `KERNEL_EVT_APP_CHG` с его именем.
 * **`boot_guard`** — счётчик неудачных загрузок и безопасный режим (см. ниже).
@@ -214,13 +215,13 @@ sequenceDiagram
 | Апплет | `.app` | Экспорт | Зависимости | Назначение |
 | --- | ---: | --- | --- | --- |
 | `uart.app` | 5.0 КБ | — | — | Консоль оператора: протокол `!…` по USART2 и SWD-мосту, файлы, апплеты, `!BOOT`, `!WIFI`, `!REBOOT` |
-| `http.app` | 7.1 КБ | `http.v1` | — | HTTP/1.1-сервер, маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404 |
+| `http.app` | 7.7 КБ | `http.v1` | — | HTTP/1.1-сервер, маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404 |
 | `store.app` | 2.7 КБ | — | `http` | Потоковая запись `PUT /flash/<path>`, `PUT /fs/<path>` (`X-Upload-Token`), форматирование |
 | `site.app` | 4.3 КБ | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная) |
 | `coap.app` | 10.8 КБ | `coap.v1` | — | RFC 7252 CoAP + Observe + Block1/Block2, UDP или DTLS 1.2 PSK |
 | `mqtt.app` | 8.1 КБ | `mqtt.v1` | — | MQTT 5.0 (CONNECT/PUBLISH/SUBSCRIBE/PINGREQ), TCP или TLS |
 | `rpc.app` | 6.2 КБ | `rpc.v1` | — | Консоль по RPC (метод `cmd`) и передача файлов для установки (`transfer`) |
-| `iot.app` | 18.4 КБ | — | `coap` или `mqtt` (выбирается во время работы) | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
+| `iot.app` | 21.2 КБ | — | `coap` или `mqtt` (выбирается во время работы) | Клиент Cogitor IoT v1: телеметрия (10 с), NTP, логи, атрибуты, RPC |
 
 ---
 
@@ -268,6 +269,8 @@ sequenceDiagram
 
 **Интеграция с IoT Platform.** `iot.app` публикует `features: ["applets","rpc","uart"]`, объект `transport` (`active` / `available`) и RPC **`applet`** (`list | info | status | start | stop | restart | remove | transport.set | config-get | config-set | install-*`) плюс **`cmd`**. Все апплеты — `kind: external`. Контракт — в [`docs/iot-platform-applets-spec.md`](docs/iot-platform-applets-spec.md) (общий UI с embed-framework).
 
+Телеметрия `/v1/t` идёт тремя пакетами до 256 байт (лимит CoAP NON без Block1): система и CPU, ёмкости CCMRAM/crypto/внешней flash/SD, а также состояние линии и радио — `wifiRssiDbm`, `wifiChannel`, `wifiSsid`, `linkBaud`, `linkReady`, `linkCrcErrors`, `linkOversize`, `linkRxFrames`, `linkTxFrames`.
+
 ![Управление апплетами устройства STM32F407 в Cogitor IoT](docs/iot-device-applets.png)
 
 ---
@@ -304,7 +307,7 @@ microSD (SDIO, LittleFS → /fs/)
 
 | Периферия | Пины STM32 | Назначение |
 | --- | --- | --- |
-| ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Мост 802.3 в Wi-Fi (netlink, 460800 → 1.5 Мбод, DMA) |
+| ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Мост 802.3 в Wi-Fi (netlink, 460800 → 4.67 Мбод с OVER8, DMA) |
 | Консоль (USART2) | PA2 (TX), PA3 (RX) | Логи и `uart.app`, 115200 бод. TX работает; RX на текущей плате не отвечает |
 | W25Q16 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
 | microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`) |
@@ -321,8 +324,30 @@ microSD (SDIO, LittleFS → /fs/)
 
 Требуются `arm-none-eabi-gcc`/`g++`, `cmake`, `ninja`, Python 3 и OpenOCD.
 
+### Корень репозитория: всё сразу
+
 ```bash
-cd targets/stm32                     # команды STM32 выполняются из каталога таргета
+cmake --preset default
+cmake --build --preset default      # firmware + апплеты + хост-тесты + мост ESP32-C3
+
+cmake --build build --target firmware       # только STM32
+cmake --build build --target host-tests     # только сборка хост-тестов
+cmake --build build --target host-test-run  # сборка + ctest
+cmake --build build --target esp32c3        # только мост ESP32-C3
+cmake --build build --target esp32c3-flash  # прошивка моста (нужен -DIDF_PORT=COM6)
+```
+
+Прежде чем вызывать под-сборки, корень пересобирает их конфигурацию, поэтому изменения в `CMakeUserPresets.json` и `.env` подхватываются без чистки. Детали:
+
+* ESP-IDF ищется по `IDF_PATH` (переменная окружения или `-DIDF_PATH=<esp-idf>`). Без него корень собирает firmware и тесты, а `esp32c3` пропускается с сообщением.
+* Хост-пресет выбирается автоматически: `host-local` из `tests/CMakeUserPresets.json`, если он там объявлен, иначе `host`. Переопределяется через `-DHOST_TEST_PRESET=<preset>`.
+* Пресет STM32 по умолчанию `stm32-debug`, переопределяется через `-DSTM32_PRESET=stm32-release`.
+* Корень передаёт найденный `CMAKE_MAKE_PROGRAM` (ninja) в под-сборки; если ninja не в `PATH` при конфигурации корня, задайте его явно: `-DCMAKE_MAKE_PROGRAM=<path>`.
+
+### STM32: команды из каталога таргета
+
+```bash
+cd targets/stm32
 
 # 1. Микроядро + все апплеты и манифесты: build/debug/apps/*.{app,json}
 cmake --preset stm32-debug
@@ -347,7 +372,7 @@ python tools/publish_site.py <device-ip>
 
 ### Прошивка моста ESP32-C3 (`targets/esp32c3/`)
 
-Отдельный проект ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3 и OTA в два слота. Собирается независимо от ядра:
+Отдельный проект ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3 и OTA в два слота. Собирается независимо от ядра (из корня те же шаги выполняют `esp32c3` и `esp32c3-flash`):
 
 ```bash
 cd targets/esp32c3

@@ -269,7 +269,7 @@
       <text x="562" y="1274">• RCC: GPIOBEN, USART3EN</text>
       <text x="562" y="1298">• MODER/OSPEEDR/PUPDR/AFR — через Pin</text>
       <text x="562" y="1322">• CR1 = TE | RE | RXNEIE | UE</text>
-      <text x="562" y="1346">• BRR = (PCLK + baud/2) / baud</text>
+      <text x="562" y="1346">• BRR = PCLK / baud; OVER8 выше PCLK/16</text>
       <text x="562" y="1370">• NVIC_SetPriority(39, 14) + EnableIRQ</text>
       <text x="562" y="1394">• таблица векторов — startup.c</text>
       <text x="562" y="1418">• тело ISR и флаги событий — main.cpp</text>

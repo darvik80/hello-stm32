@@ -28,7 +28,7 @@ constexpr size_t   kPathCap      = 64u;
 constexpr size_t   kTokenCap     = 64u;
 constexpr size_t   kHdrValCap    = 48u;
 constexpr size_t   kStreamChunk  = 1024u;
-constexpr size_t   kBodyScratch  = 96u;
+constexpr size_t   kBodyScratch  = 320u;
 
 enum class ConnState : uint8_t {
     Free,
@@ -347,15 +347,44 @@ void dispatch_headers(ConnSlot& c) noexcept
 
     // 1. Dynamic built-in GET routes (API, LED, IP) always belong to WebRouter.
     if (is_get && WebRouter::is_dynamic(c.path)) {
-        const bool led_now = (g_k && g_k->hw && g_k->hw->led_get) ? (g_k->hw->led_get(0) != 0) : false;
-        const char* ssid   = (g_k && g_k->config && g_k->config->wifi_ssid) ? g_k->config->wifi_ssid() : "";
-        const char* ip     = (g_k && g_k->net && g_k->net->ip) ? g_k->net->ip() : "";
-        const uint32_t spd = (g_k && g_k->net && g_k->net->link_speed) ? g_k->net->link_speed() : 0u;
+        WebRouter::Status st{};
+        st.led = (g_k && g_k->hw && g_k->hw->led_get) ? (g_k->hw->led_get(0) != 0) : false;
+        if (g_k && g_k->net && g_k->net->ip) st.ip = g_k->net->ip();
+        if (g_k && g_k->net && g_k->net->link_speed) st.uart_baud = g_k->net->link_speed();
 
-        const WebRouter::Response r = WebRouter::dispatch(c.path, led_now, ssid, ip, spd,
+        KernelNetCtlStatus ns{};
+        if (g_k && g_k->netctl && g_k->netctl->status && g_k->netctl->status(&ns)) {
+            st.associated = ns.associated != 0;
+            st.link_ready = ns.ready != 0;
+            st.rssi       = ns.rssi;
+            st.channel    = ns.channel;
+            st.crc_errors = ns.crc_errors;
+            st.ssid       = reinterpret_cast<const char*>(ns.ssid);
+        } else if (g_k && g_k->config && g_k->config->wifi_ssid) {
+            st.ssid = g_k->config->wifi_ssid();
+        }
+
+        if (g_k && g_k->sys && g_k->sys->metrics) {
+            KernelMetrics m{};
+            g_k->sys->metrics(&m);
+            st.uptime_s     = m.uptime_s;
+            st.heap_free    = m.free_ram_bytes;
+            st.cpu_permille = m.cpu_permille > 1000u ? 1000u : static_cast<uint16_t>(m.cpu_permille);
+        }
+        if (g_k && g_k->applet && g_k->applet->info) {
+            const uint32_t n = g_k->applet->count ? g_k->applet->count() : 0u;
+            st.apps_total = static_cast<uint16_t>(n);
+            for (uint32_t i = 0; i < n && i < 32u; ++i) {
+                KernelAppletStatus a{};
+                if (g_k->applet->info(i, &a) && a.state == KERNEL_APP_RUNNING)
+                    ++st.apps_running;
+            }
+        }
+
+        const WebRouter::Response r = WebRouter::dispatch(c.path, st,
                                                           g_body_scratch, sizeof g_body_scratch);
         if (r.action != WebRouter::Action::None && g_k && g_k->hw && g_k->hw->led_set) {
-            g_k->hw->led_set(0, WebRouter::apply(r.action, led_now) ? 1 : 0);
+            g_k->hw->led_set(0, WebRouter::apply(r.action, st.led) ? 1 : 0);
         }
         const int sent = api_respond(c.sock, r.status, r.ctype, r.content_encoding, r.body, r.len);
         log_outcome(c, sent ? "served" : "send failed");

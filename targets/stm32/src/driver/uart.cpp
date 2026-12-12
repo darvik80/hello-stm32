@@ -28,13 +28,26 @@ void Uart::begin(uint32_t baud, RxMode rx) const noexcept
         rx == RxMode::Dma       ? USART_CR1_IDLEIE  : 0u;
 
     u->CR3 = rx == RxMode::Dma ? USART_CR3_DMAR : 0u;
-    u->CR1 = USART_CR1_TE | USART_CR1_RE | rx_enable | USART_CR1_UE;
+    u->CR1 |= USART_CR1_TE | USART_CR1_RE | rx_enable | USART_CR1_UE;   // keeps OVER8 from set_baud
 }
 
 void Uart::set_baud(uint32_t baud) const noexcept
 {
-    // BRR holds USARTDIV in 1/16 bit units, i.e. fCK / baud rounded to nearest.
-    regs(instance_)->BRR = (pclk_hz_ + baud / 2) / baud;
+    // The divider c = fCK / baud counts bit times: OVER16 encodes it as
+    // USARTDIV in 1/16 units (BRR = c), OVER8 in 1/8 units (mantissa at
+    // BRR[15:4], three fraction bits at BRR[2:0]). OVER8 is required below a
+    // 16-clock divider, which doubles the ceiling to fCK/8.
+    USART_TypeDef* const u   = regs(instance_);
+    const uint32_t       div = (pclk_hz_ + baud / 2) / baud;
+    const bool           over8 = div < 16;
+
+    // OVER8 may only change while the peripheral is disabled.
+    const uint32_t cr1 = u->CR1;
+    u->CR1 = cr1 & ~USART_CR1_UE;
+    u->BRR = over8 ? ((div / 8) << 4) | (div % 8) : div;
+    u->CR1 = (cr1 & ~(USART_CR1_OVER8 | USART_CR1_UE))
+           | (over8 ? USART_CR1_OVER8 : 0u)
+           | (cr1 & USART_CR1_UE);
 }
 
 void Uart::write_byte(char c) const noexcept

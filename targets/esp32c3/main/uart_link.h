@@ -12,10 +12,12 @@
  */
 class UartLink {
 public:
-    /** @brief TX pin (C3 -> STM32 RX). */
-    static constexpr int kTxPin = 4;
-    /** @brief RX pin (C3 <- STM32 TX). */
-    static constexpr int kRxPin = 5;
+    // The harness connects C3 GPIO6 to STM32 PB10 and GPIO7 to PB11, so the
+    // C3 transmitter has to sit on GPIO7 to reach USART3_RX.
+    /** @brief TX pin (C3 -> STM32 RX, PB11). */
+    static constexpr int kTxPin = 7;
+    /** @brief RX pin (C3 <- STM32 TX, PB10). */
+    static constexpr int kRxPin = 6;
 
     /**
      * @brief Install the driver and start at @p baud.

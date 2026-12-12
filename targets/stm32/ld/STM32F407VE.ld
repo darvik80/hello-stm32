@@ -77,6 +77,9 @@ SECTIONS
     _sbss = .;
     *(.bss)
     *(.bss*)
+    /* DMA buffers whose owners sit in CCM RAM (DMA cannot reach it). */
+    *(.dma_bss)
+    *(.dma_bss*)
     *(COMMON)
     . = ALIGN(4);
     _ebss = .;

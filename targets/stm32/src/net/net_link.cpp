@@ -68,11 +68,16 @@ void NetLink::tick(uint32_t now_ms) noexcept
             link_lost();
             return;
         }
-        if (now_ms - last_ping_ms_ >= 5000u) {
+        if (now_ms - last_ping_ms_ >= kPingPeriodMs) {
             last_ping_ms_ = now_ms;
             uint8_t token[4];
             netlink::put_u32(token, now_ms);
             send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
+        }
+        if (now_ms - last_window_ms_ >= kWindowRefreshMs) {
+            last_window_ms_ = now_ms;
+            rx_outstanding_ = netlink::kRxWindowBytes;
+            send_window(rx_outstanding_);
         }
         return;
     }
@@ -102,6 +107,7 @@ void NetLink::link_lost() noexcept
     tx_credit_ = netlink::kRxWindowBytes;
     rx_outstanding_ = netlink::kRxWindowBytes;
     last_hello_ms_ = 0;
+    last_window_ms_ = 0;
     if (uart_.baud() != netlink::kDefaultBaud) {
         uart_.flush_rx();
         uart_.set_baud(netlink::kDefaultBaud);
@@ -180,6 +186,7 @@ void NetLink::handle_frame(const netlink::FrameView& f) noexcept
         send_pong(f.req_id, f.payload, f.len);
         break;
     case netlink::FrameType::Pong:
+        ++pongs_;
         break;
     case netlink::FrameType::Reset:
         LOG_WARN("net", "netlink: peer requested reset");
@@ -250,6 +257,7 @@ void NetLink::handle_hello_ack(const uint8_t* p, uint8_t len) noexcept
     if (!ready_) {
         ready_ = true;
         last_ping_ms_ = ticks();
+        last_window_ms_ = last_ping_ms_;
         rx_outstanding_ = netlink::kRxWindowBytes;
         send_window(rx_outstanding_);
         LOG_INFO("net", "netlink: C3 fw %u.%u.%u, peer ready",
@@ -283,6 +291,7 @@ void NetLink::handle_control(const netlink::FrameView& f) noexcept
                 wifi_up_.rssi = up.rssi;
                 wifi_up_.channel = up.channel;
                 std::memcpy(wifi_up_.bssid, up.bssid, sizeof wifi_up_.bssid);
+                std::memcpy(wifi_up_.sta_mac, up.sta_mac, sizeof wifi_up_.sta_mac);
                 LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
                          wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
                          static_cast<int>(wifi_up_.rssi));
@@ -446,36 +455,130 @@ netlink::Status NetLink::ota_abort() noexcept
 
 bool NetLink::upgrade_baud() noexcept
 {
-    if (fast_baud_tried_ || !ready_) return false;
-    fast_baud_tried_ = 1;
+    if (!ready_) return false;
 
-    uint8_t rate[4];
-    netlink::put_u32(rate, netlink::kFastBaud);
-    const netlink::Status st = request_frame(netlink::FrameType::Baud, 0, rate, sizeof rate);
-    if (st != netlink::Status::Ok) {
-        LOG_WARN("net", "baud upgrade refused (status %u)", static_cast<unsigned>(st));
-        return false;
+    for (uint8_t i = baud_next_; i < netlink::kBaudLadderCount; ++i) {
+        const uint32_t rate = netlink::kBaudLadder[i];
+
+        switch (switch_baud(rate, kHandshakeMs)) {
+        case BaudSwitch::Refused:
+            LOG_WARN("net", "netlink: peer refused %lu baud", static_cast<unsigned long>(rate));
+            return false;
+        case BaudSwitch::Ready:
+            if (probe_rate(rate)) {
+                baud_next_ = i;
+                LOG_INFO("net", "netlink: %lu baud verified", static_cast<unsigned long>(rate));
+                return true;
+            }
+            LOG_WARN("net", "netlink: %lu baud failed the integrity probe",
+                     static_cast<unsigned long>(rate));
+            break;
+        case BaudSwitch::Lost:
+            LOG_WARN("net", "netlink: %lu baud handshake failed", static_cast<unsigned long>(rate));
+            break;
+        }
+
+        // This tier is out for the rest of the boot; the next attempt starts lower.
+        baud_next_ = static_cast<uint8_t>(i + 1);
+        if (!recover_default()) {
+            LOG_WARN("net", "netlink: link lost while recovering to %lu",
+                     static_cast<unsigned long>(netlink::kDefaultBaud));
+            return false;
+        }
     }
+    return false;
+}
+
+void NetLink::demote_baud() noexcept
+{
+    if (baud_next_ < netlink::kBaudLadderCount) ++baud_next_;
+    if (!ready_) return;   // silence handling already parked the UART on the default rate
+
+    ready_ = false;
+    resp_pending_ = false;
+    uart_.flush_rx();
+    uart_.set_baud(netlink::kDefaultBaud);
+    last_hello_ms_ = 0;
+}
+
+NetLink::BaudSwitch NetLink::switch_baud(uint32_t rate, uint32_t handshake_ms) noexcept
+{
+    uint8_t req[4];
+    netlink::put_u32(req, rate);
+    if (request_frame(netlink::FrameType::Baud, 0, req, sizeof req) != netlink::Status::Ok)
+        return BaudSwitch::Refused;
 
     // The C3 has fully transmitted its Resp before switching (polled TX), so both
     // sides change the divisor now and meet again in a fresh HELLO handshake.
     kernel::rtos::sleep_ms(10);
     ready_ = false;
+    resp_pending_ = false;
     uart_.flush_rx();
-    uart_.set_baud(netlink::kFastBaud);
+    uart_.set_baud(rate);
     last_hello_ms_ = 0;
+    return wait_ready(handshake_ms) ? BaudSwitch::Ready : BaudSwitch::Lost;
+}
 
-    if (wait_ready(1500)) {
-        LOG_INFO("net", "netlink: %lu baud", static_cast<unsigned long>(netlink::kFastBaud));
-        return true;
+bool NetLink::probe_rate(uint32_t rate) noexcept
+{
+    // A burst of large PING/PONG roundtrips: every lost or corrupted frame in
+    // either direction shows up as a missing PONG, so this tests the actual
+    // signal path instead of just the idle heartbeat.
+    static constexpr uint16_t kPayloadBytes = 256u;
+    static constexpr uint8_t  kFrames       = 64u;
+
+    const uint32_t crc0   = crc_errors_;
+    const uint32_t over0  = oversize_;
+    const uint32_t pongs0 = pongs_;
+
+    uint8_t payload[kPayloadBytes];
+    for (uint16_t i = 0; i < kPayloadBytes; ++i)
+        payload[i] = static_cast<uint8_t>(i * 31u + 7u);
+
+    uint8_t sent = 0;
+    for (uint8_t i = 0; i < kFrames && ready_; ++i) {
+        if (send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, i, payload,
+                       kPayloadBytes))
+            ++sent;
+        const uint32_t slot = ticks();
+        while (ticks() - slot < 15u) {
+            poll();
+            pump_once();
+            kernel::rtos::sleep_ms(1);
+        }
     }
-    LOG_WARN("net", "netlink: %lu baud handshake failed, back to %lu",
-             static_cast<unsigned long>(netlink::kFastBaud),
-             static_cast<unsigned long>(netlink::kDefaultBaud));
+
+    const uint32_t tail = ticks();
+    while (ticks() - tail < 300u && (pongs_ - pongs0) < sent) {
+        poll();
+        pump_once();
+        kernel::rtos::sleep_ms(2);
+    }
+
+    const uint32_t acked     = pongs_ - pongs0;
+    const uint32_t crc_delta = crc_errors_ - crc0;
+    const bool quiet  = crc_errors_ == crc0 && oversize_ == over0;
+    const bool enough = sent >= static_cast<uint8_t>(kFrames * 3u / 4u) &&
+                        acked * 10u >= static_cast<uint32_t>(sent) * 9u;
+    if (!ready_ || !quiet || !enough) {
+        LOG_WARN("net", "netlink: %lu baud probe: %lu/%u pongs, %lu crc, %s",
+                 static_cast<unsigned long>(rate), static_cast<unsigned long>(acked),
+                 static_cast<unsigned>(sent), static_cast<unsigned long>(crc_delta),
+                 quiet ? "quiet" : "noisy");
+    }
+    return ready_ && quiet && enough;
+}
+
+bool NetLink::recover_default() noexcept
+{
+    ready_ = false;
+    resp_pending_ = false;
     uart_.flush_rx();
     uart_.set_baud(netlink::kDefaultBaud);
     last_hello_ms_ = 0;
-    return false;
+    // The peer still sits on the failed rate and hears only noise here; its own
+    // timers (handshake grace or silence) bring it back to the default rate.
+    return wait_ready(kRecoverMs);
 }
 
 void NetLink::uart_isr() noexcept

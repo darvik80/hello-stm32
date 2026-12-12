@@ -33,6 +33,7 @@ public:
         uint8_t channel;
         uint8_t bssid[6];
         char    ssid[33];
+        uint8_t sta_mac[6];
     };
 
     NetLink() noexcept = default;
@@ -74,8 +75,11 @@ public:
     /** @brief Discard the partial image. */
     netlink::Status ota_abort() noexcept;
 
-    /** @brief Try kFastBaud for throughput; falls back to kDefaultBaud on silence. */
+    /** @brief Walk the baud ladder from the best remaining tier downwards. */
     bool upgrade_baud() noexcept;
+
+    /** @brief Drop one ladder tier after the link proved unstable at this rate. */
+    void demote_baud() noexcept;
 
     /** @brief Last Wi-Fi report (valid after the first Evt::Up). */
     const WifiUp& wifi_up() const noexcept { return wifi_up_; }
@@ -103,7 +107,19 @@ public:
 
 private:
     static constexpr uint32_t kHelloPeriodMs = 500u;
+    // Keepalive while ready must be well inside kSilenceMs, or an idle link
+    // drops itself between two pings.
+    static constexpr uint32_t kPingPeriodMs  = 1000u;
     static constexpr uint32_t kSilenceMs     = 3000u;
+    // The credit window is an absolute allowance, so a frame lost on the wire
+    // would otherwise leave the peer short of credit forever. Re-granting both
+    // halves on a timer resynchronises the window at most one period later.
+    static constexpr uint32_t kWindowRefreshMs = 500u;
+    static constexpr uint32_t kHandshakeMs     = 1500u;  ///< Wait for HELLO after a rate switch.
+    // A failed switch leaves the peer on the bad rate until its own timers fire
+    // (grace when never ready, silence when it went ready), then it drops to
+    // kDefaultBaud; this wait must comfortably outlast both.
+    static constexpr uint32_t kRecoverMs       = 5000u;
     static constexpr uint16_t kFeatures =
         netlink::kFeatureBaud | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta;
 
@@ -127,6 +143,17 @@ private:
     bool wait_tx_credit(uint16_t bytes) noexcept;
     void link_lost() noexcept;
 
+    /** @brief Outcome of one ladder step. */
+    enum class BaudSwitch : uint8_t {
+        Refused,  ///< The peer declined or did not answer the Baud request.
+        Lost,     ///< The rate changed but no HELLO_ACK completed in time.
+        Ready,    ///< Both sides changed the rate and re-handshook.
+    };
+
+    BaudSwitch switch_baud(uint32_t rate, uint32_t handshake_ms) noexcept;
+    bool probe_rate(uint32_t rate) noexcept;
+    bool recover_default() noexcept;
+
     NetLinkUart            uart_;
     netlink::Decoder       decoder_;
 
@@ -141,6 +168,7 @@ private:
     uint32_t               last_rx_ms_ = 0;
     uint32_t               last_hello_ms_ = 0;
     uint32_t               last_ping_ms_ = 0;
+    uint32_t               last_window_ms_ = 0;
     uint16_t               next_req_id_ = 1;
     uint16_t               pending_req_id_ = 0;
     bool                   resp_pending_ = false;
@@ -156,9 +184,10 @@ private:
     uint32_t               oversize_ = 0;
     uint32_t               rx_frames_ = 0;
     uint32_t               tx_frames_ = 0;
+    uint32_t               pongs_ = 0;
     uint32_t               peer_version_ = 0;
     uint8_t                needs_provisioning_ = 0;
-    uint8_t                fast_baud_tried_ = 0;
+    uint8_t                baud_next_ = 0;   ///< Ladder index to try first on the next upgrade.
 
     WifiUp                 wifi_up_{};
 

@@ -43,10 +43,7 @@ void Bridge::init(UartLink* uart, WifiSta* wifi) noexcept
     ready_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), ready_q_store_, &ready_q_buf_);
     for (uint8_t i = 0; i < kPoolFrames; ++i) xQueueSend(free_q_, &i, 0);
 
-    if (esp_wifi_internal_reg_rxcb(WIFI_IF_STA, &Bridge::s_wifi_rx) != ESP_OK) {
-        ESP_LOGE(kTag, "cannot hook the STA receive path");
-    }
-
+    hook_sta_rx();
     const uint32_t now = now_ms();
     last_rx_ms_ = now;
     last_ping_ms_ = now;
@@ -109,6 +106,7 @@ void Bridge::poll_wifi(uint32_t now) noexcept
     if (up != wifi_up_) {
         wifi_up_ = up;
         wifi_reason_ = s.last_reason;
+        if (up) hook_sta_rx();
     }
 
     if (ready_ && wifi_reported_ != wifi_up_) {
@@ -137,9 +135,23 @@ void Bridge::timers(uint32_t now) noexcept
             netlink::put_u32(token, last_ping_token_);
             send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
         }
+        if (now - last_window_ms_ >= kWindowRefreshMs) {
+            last_window_ms_ = now;
+            rx_allowance_ = netlink::kRxWindowBytes;
+            send_window(rx_allowance_);
+        }
         return;
     }
 
+    if (uart_->baud() != netlink::kDefaultBaud && now - baud_set_ms_ >= kBaudGraceMs) {
+        ESP_LOGW(kTag, "no handshake at %lu bit/s, back to %lu",
+                 static_cast<unsigned long>(uart_->baud()),
+                 static_cast<unsigned long>(netlink::kDefaultBaud));
+        uart_->set_baud(netlink::kDefaultBaud);
+        decoder_.reset();
+        baud_set_ms_ = now;
+        last_hello_ms_ = 0;
+    }
     if (now - last_hello_ms_ >= kHelloPeriodMs) send_hello();
 }
 
@@ -304,7 +316,7 @@ void Bridge::handle_baud(const netlink::FrameView& f) noexcept
         return;
     }
     const uint32_t rate = netlink::get_u32(f.payload + 1);
-    if (rate != netlink::kFastBaud && rate != netlink::kDefaultBaud) {
+    if (!netlink::is_link_baud(rate)) {
         reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
         return;
     }
@@ -315,6 +327,7 @@ void Bridge::handle_baud(const netlink::FrameView& f) noexcept
     ready_ = false;
     decoder_.reset();
     uart_->set_baud(rate);
+    baud_set_ms_ = now_ms();
     last_hello_ms_ = 0;
     wifi_reported_ = !wifi_up_;
     send_hello();
@@ -324,11 +337,22 @@ void Bridge::enter_ready() noexcept
 {
     ready_ = true;
     last_ping_ms_ = now_ms();
+    last_window_ms_ = last_ping_ms_;
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
     send_window(rx_allowance_);
     wifi_reported_ = !wifi_up_;
+    if (wifi_up_) hook_sta_rx();
     ESP_LOGI(kTag, "link ready at %lu bit/s", static_cast<unsigned long>(uart_->baud()));
+}
+
+void Bridge::hook_sta_rx() noexcept
+{
+    // esp_netif reclaims the STA receive callback on every connect event, so
+    // the bridge has to re-hook after each association.
+    if (esp_wifi_internal_reg_rxcb(WIFI_IF_STA, &Bridge::s_wifi_rx) != ESP_OK) {
+        ESP_LOGW(kTag, "cannot re-hook the STA receive path");
+    }
 }
 
 void Bridge::reset_link(bool switch_to_default_baud) noexcept
@@ -343,6 +367,7 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
     if (ota_active_) ota_fail();
     if (switch_to_default_baud && uart_->baud() != netlink::kDefaultBaud) {
         uart_->set_baud(netlink::kDefaultBaud);
+        baud_set_ms_ = now_ms();
     }
 }
 
@@ -357,6 +382,7 @@ void Bridge::report_wifi(bool up, uint8_t reason) noexcept
         std::memcpy(e.bssid, s.bssid, sizeof e.bssid);
         e.ssid_len = s.ssid_len;
         std::memcpy(e.ssid, s.ssid, s.ssid_len);
+        esp_wifi_get_mac(WIFI_IF_STA, e.sta_mac);
         body[0] = static_cast<uint8_t>(netlink::Evt::Up);
         std::memcpy(body + 1, &e, sizeof e);
         send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body,

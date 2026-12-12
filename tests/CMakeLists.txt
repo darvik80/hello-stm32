@@ -59,6 +59,7 @@ add_executable(host_tests
   kernel_net_test.cpp
   net_link_codec_test.cpp
   net_if_select_test.cpp
+  dns_resolve_policy_test.cpp
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs.c
   ${FIRMWARE_ROOT}/third_party/littlefs/lfs_util.c
   ${FIRMWARE_ROOT}/third_party/cjson/cJSON.c

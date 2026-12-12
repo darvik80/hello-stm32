@@ -48,6 +48,18 @@ uint32_t lcg(uint32_t& s)
 
 } // namespace
 
+TEST_CASE("link baud whitelist accepts the ladder and the default rate")
+{
+    CHECK(is_link_baud(kDefaultBaud));
+    for (size_t i = 0; i < kBaudLadderCount; ++i) CHECK(is_link_baud(kBaudLadder[i]));
+
+    CHECK(!is_link_baud(0));
+    CHECK(!is_link_baud(115200));
+    CHECK(!is_link_baud(5000000));
+    CHECK(!is_link_baud(kBaudLadder[0] + 1u));
+    CHECK(!is_link_baud(kDefaultBaud - 1u));
+}
+
 TEST_CASE("crc32c known vector")
 {
     const uint8_t data[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};

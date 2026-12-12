@@ -18,6 +18,10 @@ constexpr uint8_t kAf = 7;                   // AF7 = USART3 on PB10/PB11
 // switch itself is deferred, so signaling an event from the handler is safe.
 constexpr uint8_t kIrqPriority = 14;
 
+// DMA1 cannot reach CCM RAM, where the owning NetLinkUart object lives.
+alignas(4) uint8_t g_rx_storage[DmaRxRing::kCapacity]
+    __attribute__((section(".dma_bss")));
+
 // USART3_RX is a fixed DMA1 request: stream 1, channel 4 (RM0090 mapping).
 DMA_Stream_TypeDef* const kDma = DMA1_Stream1;
 constexpr uint32_t kDmaChannelSel = 4u << 25;   // CHSEL = 4
@@ -28,6 +32,8 @@ constexpr uint32_t kDmaFlags = DMA_LIFCR_CTCIF1 | DMA_LIFCR_CHTIF1
 } // namespace
 
 NetLinkUart* NetLinkUart::s_active_ = nullptr;
+
+NetLinkUart::NetLinkUart() noexcept : dma_rx_(g_rx_storage) {}
 
 void NetLinkUart::init() noexcept
 {

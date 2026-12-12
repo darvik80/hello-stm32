@@ -19,10 +19,17 @@
  *
  * The consumer side - pop(), used(), empty(), reset() - is the same shape as
  * RxRing; only the producer differs.
+ *
+ * The ring storage is supplied by the caller: the owning object may sit in
+ * CCM RAM, which the DMA controller cannot reach, so the buffer must be
+ * placed in ordinary SRAM separately.
  */
 class DmaRxRing {
 public:
     static constexpr uint16_t kCapacity = 8192;  ///< Ring size; must be a power of two.
+
+    /** @brief Use @p storage (kCapacity bytes, DMA-reachable) as the ring. */
+    explicit DmaRxRing(volatile uint8_t* storage) noexcept : buf_(storage) {}
 
     /** @brief Start of the contiguous DMA destination. */
     volatile uint8_t* buffer() { return buf_; }
@@ -95,7 +102,7 @@ public:
 private:
     static constexpr uint16_t kMask = kCapacity - 1;
 
-    alignas(4) volatile uint8_t buf_[kCapacity];
+    volatile uint8_t* const buf_;
     volatile uint32_t head_ = 0;   // written by the burst-end ISR, read by the consumer
     volatile uint32_t tail_ = 0;   // written by the consumer, read by the producer side
     uint16_t          pos_  = 0;   // last reported buffer position, producer side only
