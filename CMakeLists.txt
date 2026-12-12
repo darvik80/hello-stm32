@@ -13,6 +13,8 @@ cmake_minimum_required(VERSION 3.21)
 #   cmake --build --preset default            # firmware + host tests + bridge
 #
 #   cmake --build build --target firmware     # STM32 only
+#   cmake --build build --target stm32-flash  # firmware + SWD flash
+#   cmake --build build --target stm32-provision  # Wi-Fi/IoT block to Flash
 #   cmake --build build --target host-tests   # host tests build
 #   cmake --build build --target host-test-run
 #   cmake --build build --target esp32c3      # requires ESP-IDF (see below)
@@ -32,6 +34,30 @@ option(BUILD_ESP32C3 "Build the ESP32-C3 bridge when ESP-IDF is available" ON)
 set(STM32_PRESET stm32-debug CACHE STRING
     "Configure and build preset in targets/stm32")
 
+# The toolchain, OpenOCD and provisioning secrets live in the per-machine
+# targets/stm32/CMakeUserPresets.json, as the environment of a preset that
+# inherits the project one. Configure through that preset so the sub-build sees
+# the environment; build with STM32_PRESET, which shares its binary directory.
+set(_stm32_configure_preset "${STM32_PRESET}")
+set(_stm32_user_presets "${REPO_ROOT}/targets/stm32/CMakeUserPresets.json")
+if(EXISTS "${_stm32_user_presets}")
+  file(READ "${_stm32_user_presets}" _stm32_user_json)
+  string(JSON _stm32_user_count ERROR_VARIABLE _stm32_json_err
+         LENGTH "${_stm32_user_json}" configurePresets)
+  if(NOT _stm32_json_err AND _stm32_user_count GREATER 0)
+    math(EXPR _stm32_user_last "${_stm32_user_count} - 1")
+    foreach(_i RANGE 0 ${_stm32_user_last})
+      string(JSON _preset_name
+             GET "${_stm32_user_json}" configurePresets ${_i} name)
+      string(JSON _preset_inherits ERROR_VARIABLE _preset_inherits_err
+             GET "${_stm32_user_json}" configurePresets ${_i} inherits)
+      if(NOT _preset_inherits_err AND _preset_inherits STREQUAL STM32_PRESET)
+        set(_stm32_configure_preset "${_preset_name}")
+      endif()
+    endforeach()
+  endif()
+endif()
+
 # The host compiler and ninja live in the per-machine tests/CMakeUserPresets.json
 # (ignored by git); prefer its host-local preset when it exists.
 if(NOT DEFINED HOST_TEST_PRESET OR HOST_TEST_PRESET STREQUAL "")
@@ -45,7 +71,7 @@ if(NOT DEFINED HOST_TEST_PRESET OR HOST_TEST_PRESET STREQUAL "")
   set(HOST_TEST_PRESET "${_host_preset}" CACHE STRING
       "Configure, build and test preset in tests/")
 endif()
-message(STATUS "Sub-build presets: stm32=${STM32_PRESET} tests=${HOST_TEST_PRESET}")
+message(STATUS "Sub-build presets: stm32 configure=${_stm32_configure_preset} build=${STM32_PRESET} tests=${HOST_TEST_PRESET}")
 
 # Pass the ninja CMake found for this project down to the sub-builds, whose
 # presets neither pin a path nor rely on ninja being on PATH.
@@ -59,12 +85,35 @@ endif()
 #------------------------------------------------------------------------------
 if(BUILD_FIRMWARE)
   add_custom_target(firmware
-    COMMAND ${CMAKE_COMMAND} --preset ${STM32_PRESET} ${_make_program_args}
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args}
     COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
             --target hello_rtos applets
     WORKING_DIRECTORY "${REPO_ROOT}/targets/stm32"
     USES_TERMINAL
-    COMMENT "STM32 firmware and applets (preset ${STM32_PRESET})"
+    COMMENT "STM32 firmware and applets (configure ${_stm32_configure_preset}, build ${STM32_PRESET})"
+    VERBATIM
+  )
+
+  # Flash targets exist only when OpenOCD was found at configure time, so these
+  # wrappers configure first and then build the sub-project target. Flashing
+  # itself still needs an explicit command from the user.
+  add_custom_target(stm32-flash
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args}
+    COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
+            --target flash_hello_rtos
+    WORKING_DIRECTORY "${REPO_ROOT}/targets/stm32"
+    USES_TERMINAL
+    COMMENT "STM32 firmware and SWD flash (OpenOCD)"
+    VERBATIM
+  )
+
+  add_custom_target(stm32-provision
+    COMMAND ${CMAKE_COMMAND} --preset ${_stm32_configure_preset} ${_make_program_args}
+    COMMAND ${CMAKE_COMMAND} --build --preset ${STM32_PRESET}
+            --target provision_secrets
+    WORKING_DIRECTORY "${REPO_ROOT}/targets/stm32"
+    USES_TERMINAL
+    COMMENT "Wi-Fi/IoT credentials to device Flash (OpenOCD)"
     VERBATIM
   )
 endif()

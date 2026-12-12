@@ -10,8 +10,8 @@
       "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "ARM_GNU_TOOLCHAIN_PATH": "$ENV{ARM_GNU_TOOLCHAIN_PATH}",
-        "OPENOCD_PATH": "$ENV{OPENOCD_PATH}"
+        "ARM_GNU_TOOLCHAIN_PATH": "$env{ARM_GNU_TOOLCHAIN_PATH}",
+        "OPENOCD_PATH": "$env{OPENOCD_PATH}"
       }
     },
     {
