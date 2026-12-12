@@ -222,7 +222,7 @@
     <text x="770" y="1246" font-size="12" fill="#475569">full_lap = TCIF1</text>
     <text x="770" y="1266" font-size="12" fill="#475569">head += delta</text>
     <text x="770" y="1286" font-size="12" fill="#475569">LIFCR = flags</text>
-    <text x="770" y="1306" font-size="10.5" fill="#94a3b8">esp_uart.cpp</text>
+    <text x="770" y="1306" font-size="10.5" fill="#94a3b8">net_link_uart.cpp</text>
 
     <rect x="980" y="1194" width="206" height="124" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
     <text x="994" y="1224" font-size="12.5" font-weight="700" fill="#5b21b6">signal_isr()</text>
@@ -234,9 +234,9 @@
     <rect x="1204" y="1194" width="206" height="124" rx="10" fill="#f0fdf4" stroke="#047857" stroke-width="1.5"/>
     <text x="1218" y="1224" font-size="12.5" font-weight="700" fill="#065f46">pr2 читает</text>
     <text x="1218" y="1246" font-size="12" fill="#475569">getc() → pop()</text>
-    <text x="1218" y="1266" font-size="12" fill="#475569">EspAt собирает</text>
-    <text x="1218" y="1286" font-size="12" fill="#475569">строку AT / +IPD</text>
-    <text x="1218" y="1306" font-size="10.5" fill="#94a3b8">esp_at.cpp</text>
+    <text x="1218" y="1266" font-size="12" fill="#475569">NetLink декодирует</text>
+    <text x="1218" y="1286" font-size="12" fill="#475569">кадры COBS</text>
+    <text x="1218" y="1306" font-size="10.5" fill="#94a3b8">net_link.cpp</text>
 
     <line x1="292" y1="1256" x2="304" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
     <line x1="516" y1="1256" x2="528" y2="1256" stroke="#334155" stroke-width="3" marker-end="url(#arrowRight)"/>
@@ -257,24 +257,24 @@
     <rect x="84" y="1472" width="640" height="176" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
     <text x="104" y="1502" font-size="14" font-weight="700" fill="#0f172a">Interrupt: RxRing 1024 Б</text>
     <text x="104" y="1530" font-size="12.5" fill="#334155">115200 бод → до 11 520 прерываний в секунду, по одному на байт.</text>
-    <text x="104" y="1554" font-size="12.5" fill="#334155">Ответ +IPD на 1460 Б = 1460 входов в обработчик и 1460 push().</text>
+    <text x="104" y="1554" font-size="12.5" fill="#334155">Приём кадра 1460 Б = 1460 входов в обработчик и 1460 push().</text>
     <text x="104" y="1578" font-size="12.5" fill="#334155">Буфер держит ≈ 89 мс молчания потребителя.</text>
     <text x="104" y="1602" font-size="12.5" fill="#334155">Кольце всё равно, кто пишет; критической секции нет.</text>
     <text x="104" y="1626" font-size="12.5" fill="#64748b">Плюс: никаких регистров потока, минимум состояния.</text>
 
     <rect x="776" y="1472" width="640" height="176" rx="10" fill="#ffffff" stroke="#047857" stroke-width="2"/>
     <text x="796" y="1502" font-size="14" font-weight="700" fill="#065f46">Dma: DmaRxRing 2048 Б</text>
-    <text x="796" y="1530" font-size="12.5" fill="#334155">115200 бод → прерывание раз в пачку; +IPD на 1460 Б = один вход.</text>
+    <text x="796" y="1530" font-size="12.5" fill="#334155">115200 бод → прерывание раз в пачку; кадр 1460 Б = один вход.</text>
     <text x="796" y="1554" font-size="12.5" fill="#334155">Буфер держит ≈ 178 мс при 115200 и ≈ 44 мс при 460800.</text>
     <text x="796" y="1578" font-size="12.5" fill="#334155">Цена: NDTR-арифметика, флаг полного круга, счётчик перезаписи.</text>
     <text x="796" y="1602" font-size="12.5" fill="#334155">Плюс 1 КиБ RAM: в образе живут оба кольца (RAM 12 776 Б).</text>
     <text x="796" y="1626" font-size="12.5" fill="#64748b">TX остаётся как был: polling TXE/TC, поток только на приём.</text>
 
     <text x="60" y="1692" font-size="12.5" fill="#64748b">
-      Выбор стратегии — одна константа kEspRxStrategy в main.cpp. Схема описывает режим Dma: он собран и покрыт хост-тестами кольца, но на плате ещё не проверялся.
+      Схема описывает режим Dma кольца USART3: он собран в NetLinkUart и покрыт хост-тестами кольца.
     </text>
     <text x="60" y="1716" font-size="12.5" fill="#64748b">
-      Область действия: поток занят только USART3 и процессом esp-at. Консоль USART2 остаётся RxMode::Polled, а такт DMA1EN включается лишь в DMA-ветке EspUart::init().
+      Область действия: DMA занят только USART3 и процессом net. Консоль USART2 остаётся RxMode::Interrupt, а такт DMA1EN включается лишь в DMA-ветке инициализации приёмника.
     </text>
   </g>
 </svg>

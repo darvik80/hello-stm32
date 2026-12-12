@@ -10,35 +10,51 @@
 
 ---
 
+## Структура репозитория
+
+```
+targets/stm32/      прошивка hello_rtos: src/ (микроядро и транспорт), cmake/, cmsis/, ld/, пресеты
+applets/            загружаемые образы .app: runtime/, uart/, http/, site/, store/, coap/, mqtt/, iot/, rpc/
+targets/esp32c3/    прошивка моста 802.3 для ESP32-C3 (проект ESP-IDF)
+common/netlink/     общий контракт и COBS/CRC-кодек: компилируется в оба firmware и в хост-тесты
+tests/              хост-тесты (doctest + CTest), отдельный CMake-проект
+tools/              сборка апплетов, публикация, прошивка через UART/SWD, провижининг
+docs/ site/ third_party/
+```
+
+Каждый target собирается независимо: у `targets/stm32` свои пресеты CMake, `targets/esp32c3` — проект ESP-IDF, `tests` — свой проект. Корень репозитория CMake-проектом не является.
+
+---
+
 ## Архитектура
 
 ![Архитектура микроядра hello_rtos и апплетов ABI 4](docs/architecture.svg)
 
 Два уровня с версионированной границей **`KernelApi` (ABI 4)**:
 
-1. **Микроядро (`src-rtos/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
-2. **Апплеты (`src-applet/`)** — переносимые бинарные модули без libc (`-nostdlib`, ETL вместо STL). С ядром они говорят через `KernelApi`, между собой — через экспортируемые интерфейсы (`get_function`).
+1. **Микроядро (`targets/stm32/src/`)** владеет железом, планировщиком, LittleFS, mbedTLS, сетевым мультиплексором, загрузчиком модулей, счётчиком загрузок (`boot_guard`) и каналом консоли (байты USART2 и SWD-мост).
+2. **Апплеты (`applets/`)** — переносимые бинарные модули без libc (`-nostdlib`, ETL вместо STL). С ядром они говорят через `KernelApi`, между собой — через экспортируемые интерфейсы (`get_function`).
 
 ---
 
-## Микроядро (`src-rtos/kernel/`)
+## Микроядро (`targets/stm32/src/kernel/`)
 
 | Приоритет | Поток | Стек | Роль |
 | --- | --- | ---: | --- |
-| `0` | `esp-driver` | 2048 Б | Единственный владелец USART3 (DMA RX): `EspAtNetDriver`, разбор `+IPD`, склейка UDP |
+| `0` | `net-driver` | 4096 Б | Единственный владелец USART3 (DMA RX) и стека lwIP 2.2 (`NO_SYS=1`, raw API): netlink-мост до ESP32-C3, netif `wl0`, заглушка Ethernet `eth0` |
 | `1` | `app-loop` | 5120 Б | Кооперативный `EventLoop`, `NetMux`, `ModuleLoader`, все апплеты, heartbeat PD12 (500 мс), аппаратный `IWDG` (≈8 с) |
 
 ### Подсистемы
 
 * **`rtos`** — `rtos.{h,cpp}` + `rtos_port_cm4f.S`: `PendSV` с ленивым сохранением FPU, приоритетный битмап до 8 потоков, `Event`, `Mutex`, `sleep_ms`, `stack_unused_bytes`, `cpu_permille`.
 * **`EventLoop`** — одноразовые и периодические таймеры, `post()`-колбэки, шина событий (`KERNEL_EVT_NET_UP`, `KERNEL_EVT_NET_DOWN`, `KERNEL_EVT_APP_CHG`).
-* **`NetMux` + `EspAtNetDriver`** — до 5 TCP/UDP-сокетов поверх ESP32-C3 (ESP-AT, 460800 бод, DMA), сборка UDP-датаграмм до 1152 Б.
+* **`NetMux` + `LwipNetDriver`** — до 8 TCP/UDP-сокетов через lwIP 2.2 на самом STM32. Кадры 802.3 ходят по netlink-протоколу (COBS + CRC-32C, кредиты в байтах) через USART3 к ESP32-C3; тот прозрачно мостит их в Wi-Fi STA. `eth0` — заглушка под будущий PHY: линк всегда опущен, трафик идёт через `wl0`.
 * **`KernelCrypto`** — mbedTLS 3.6.8 (пул 20 КБ в CCMRAM), аппаратный RNG, SHA-256, HMAC, AES-128-CCM, `tls_wrap()` для **DTLS 1.2 PSK** и **TLS 1.2 PSK**.
 * **`ModuleLoader`** — загрузка `.app` с флеша, CRC-32, релокация `R_ARM_ABS32`, разрешение зависимостей, подсчёт ссылок, `get_function()`, список автозапуска `apps/autostart.txt`. Выгрузка при ненулевом счётчике ссылок отклоняется. После смены состояния апплета шина событий получает `KERNEL_EVT_APP_CHG` с его именем.
 * **`boot_guard`** — счётчик неудачных загрузок и безопасный режим (см. ниже).
 * **Консоль** — ядро отдаёт байты USART2 и SWD-моста через `KernelConsoleApi`. Протокол разбирает `uart.app`.
 
-### Контракт `KernelApi` (ABI 4, `src-rtos/kernel/kernel_api.h`)
+### Контракт `KernelApi` (ABI 4, `targets/stm32/src/kernel/kernel_api.h`)
 
 | Таблица | Что предоставляет апплетам |
 | --- | --- |
@@ -88,6 +104,7 @@ sequenceDiagram
 | `!RM <flash\|sd> <path>` | Удаление файла |
 | `!APPS`, `!START <name>`, `!STOP <name>` | Состояние, запуск и остановка апплетов |
 | `!BOOT [normal\|safe]` | Статус загрузчика или выбор режима на следующий сброс |
+| `!WIFI [status\|connect\|disconnect]` | Состояние netlink и Wi-Fi (`ready`, `ssid`, `rssi`, `ip`, `baud`, счётчики) или управление подключением C3 |
 | `!REBOOT` | Перезагрузка через 100 мс |
 
 Ограничения:
@@ -166,7 +183,7 @@ python tools/uart_upload.py COM3 reboot
 +-----------------------+------------------------+----------------------------+---------+
 ```
 
-Исходники апплетов: `src-applet/<name>/<name>_applet.cpp`. Общий код из `src-rtos` подключается через `EXTRA_SOURCES` в `tools/build_applet.py`.
+Исходники апплетов: `applets/<name>/<name>_applet.cpp`. Общий код из `targets/stm32/src` подключается через `EXTRA_SOURCES` в `tools/build_applet.py`.
 
 ### Жизненный цикл и связывание модулей
 
@@ -196,7 +213,7 @@ sequenceDiagram
 
 | Апплет | `.app` | Экспорт | Зависимости | Назначение |
 | --- | ---: | --- | --- | --- |
-| `uart.app` | 5.0 КБ | — | — | Консоль оператора: протокол `!…` по USART2 и SWD-мосту, файлы, апплеты, `!BOOT`, `!REBOOT` |
+| `uart.app` | 5.0 КБ | — | — | Консоль оператора: протокол `!…` по USART2 и SWD-мосту, файлы, апплеты, `!BOOT`, `!WIFI`, `!REBOOT` |
 | `http.app` | 7.1 КБ | `http.v1` | — | HTTP/1.1-сервер, маршрутизация, `/api/status`, `/api/led/*`, `/ip`, текстовый 404 |
 | `store.app` | 2.7 КБ | — | `http` | Потоковая запись `PUT /flash/<path>`, `PUT /fs/<path>` (`X-Upload-Token`), форматирование |
 | `site.app` | 4.3 КБ | — | `http` | Статика и `.gz` из `/flash/site/`, HTML 404 (`/flash/site/404.html` или встроенная) |
@@ -287,14 +304,14 @@ microSD (SDIO, LittleFS → /fs/)
 
 | Периферия | Пины STM32 | Назначение |
 | --- | --- | --- |
-| ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Wi-Fi / TCP / UDP (ESP-AT, 460800 бод, DMA) |
+| ESP32-C3 (USART3) | PB10 (TX), PB11 (RX) | Мост 802.3 в Wi-Fi (netlink, 460800 → 1.5 Мбод, DMA) |
 | Консоль (USART2) | PA2 (TX), PA3 (RX) | Логи и `uart.app`, 115200 бод. TX работает; RX на текущей плате не отвечает |
 | W25Q16 (SPI1) | PA15 (CS), PB3 (SCK), PB4 (MISO), PB5 (MOSI) | Внешняя флеш 2 МБ (`/flash/`) |
 | microSD (SDIO) | PC8–PC12, PD2 | Карта памяти (`/fs/`) |
 | LED / heartbeat | PA1 / PD12 | Управляемый LED / системный пульс |
 | SWD | PA13 (SWDIO), PA14 (SWCLK) | Прошивка, отладка и SWD-мост консоли. SWO не выведен: PB3 занят W25Q16 |
 
-![STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)](docs/esp32c3-stm32f4-uart.svg)
+![STM32F4 → ESP32-C3: прозрачный мост 802.3 по UART (netlink)](docs/esp32c3-stm32f4-uart.svg)
 
 ![ST-Link → STM32F4: подключение по SWD](docs/stlink-stm32f4-swd.svg)
 
@@ -305,7 +322,9 @@ microSD (SDIO, LittleFS → /fs/)
 Требуются `arm-none-eabi-gcc`/`g++`, `cmake`, `ninja`, Python 3 и OpenOCD.
 
 ```bash
-# 1. Сборка микроядра и всех апплетов + манифестов (build/debug/apps/*.{app,json})
+cd targets/stm32                     # команды STM32 выполняются из каталога таргета
+
+# 1. Микроядро + все апплеты и манифесты: build/debug/apps/*.{app,json}
 cmake --preset stm32-debug
 cmake --build --preset stm32-debug --target hello_rtos applets
 
@@ -315,8 +334,9 @@ cmake --build --preset stm32-debug --target provision_secrets
 # 3. Прошивка микроядра по SWD
 cmake --build --preset stm32-debug --target flash_hello_rtos
 
-# 4. Заливка .app + .json и запуск апплетов по SWD
-python tools/uart_upload.py swd put-apps build/debug/apps
+# 4. Из корня репозитория: заливка .app + .json и запуск апплетов по SWD
+cd ../..
+python tools/uart_upload.py swd put-apps targets/stm32/build/debug/apps
 python tools/uart_upload.py swd start iot
 python tools/uart_upload.py swd apps
 
@@ -325,11 +345,24 @@ python tools/publish_apps.py <device-ip>
 python tools/publish_site.py <device-ip>
 ```
 
+### Прошивка моста ESP32-C3 (`targets/esp32c3/`)
+
+Отдельный проект ESP-IDF 5.5.1: Wi-Fi STA, прозрачный мост 802.3 и OTA в два слота. Собирается независимо от ядра:
+
+```bash
+cd targets/esp32c3
+idf.py set-target esp32c3
+idf.py build
+idf.py -p <port> flash monitor
+```
+
+UART1 моста: TX GPIO4 → PB11, RX GPIO5 ← PB10, GND общий. NVS модуля хранит ssid/pass, если `WIFI_CONFIG` пришёл с флагом `SAVE`. Форматы `WIFI_STATUS`, `WIFI_SCAN`, `IF_INFO`, `STATS` и OTA зафиксированы в `common/netlink/net_link_proto.h`.
+
 ### Обновление с прошивки без `uart.app`
 
 Ядро до ABI 4 с таблицей `console` не умеет запускать `uart.app`. Порядок обновления:
 
-1. Залить файлы с работающей старой прошивкой по SWD, не меняя `autostart.txt`: `put build/debug/apps/uart.app apps/uart.app` и `uart.json`.
+1. Залить файлы с работающей старой прошивкой по SWD, не меняя `autostart.txt`: `put targets/stm32/build/debug/apps/uart.app apps/uart.app` и `uart.json`.
 2. Записать `autostart.txt`, где `uart` стоит первым. Старое ядро читает этот файл только при загрузке, поэтому до перепрошивки ничего не меняется.
 3. Прошить новое ядро (`flash_hello_rtos`) и проверить `swd ping`, `swd apps`, `swd boot`.
 
@@ -337,7 +370,7 @@ python tools/publish_site.py <device-ip>
 
 ### Хост-тесты (doctest + CTest)
 
-Ядро (`EventLoop`, `NetMux`, `NetIpd`, `ModuleLoader`, протокол `UartLoader`, политика безопасного режима `boot_policy`), кодеки и апплеты тестируются на хосте. Тесты `iot.app` покрывают оба транспорта и переключение между ними:
+Ядро (`EventLoop`, `NetMux`, netlink-кодек и политика default-netif, `ModuleLoader`, протокол `UartLoader`, политика безопасного режима `boot_policy`), кодеки и апплеты тестируются на хосте. Тесты `iot.app` покрывают оба транспорта и переключение между ними:
 
 ```bash
 cmake -S tests -B build/host-tests

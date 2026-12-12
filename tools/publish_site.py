@@ -4,7 +4,7 @@
     python tools/publish_site.py <device-ip> [--token <token>] [--port 80]
 
 The site is:
-  * index.html.gz  gzip of src-rtos/web/assets/html/index.html, made here;
+  * index.html.gz  gzip of targets/stm32/src/web/assets/html/index.html, made here;
   * every file in site/ (cat.jpg, cat-broken.jpg, favicon.ico), as it is.
 
 The firmware maps a URL onto this folder: "/" is index.html, "/cat.jpg" is
@@ -25,7 +25,7 @@ import upload  # noqa: E402  (tools/upload.py, next to this file)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE_DIR = ROOT / "site"
-INDEX_SOURCE = ROOT / "src-rtos" / "web" / "assets" / "html" / "index.html"
+INDEX_SOURCE = ROOT / "targets" / "stm32" / "src" / "web" / "assets" / "html" / "index.html"
 
 
 def site_files():

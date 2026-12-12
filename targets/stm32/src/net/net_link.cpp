@@ -1,0 +1,486 @@
+#include "net/net_link.h"
+
+#include <cstring>
+
+#include "kernel/rtos.h"
+#include "log.h"
+
+namespace net {
+
+namespace {
+
+uint32_t ticks() noexcept { return kernel::rtos::ticks_ms(); }
+
+} // namespace
+
+void NetLink::init(DataSink sink, void* sink_ctx, PumpFn pump, void* pump_ctx) noexcept
+{
+    sink_ = sink;
+    sink_ctx_ = sink_ctx;
+    pump_ = pump;
+    pump_ctx_ = pump_ctx;
+
+    decoder_.set_handler(&NetLink::on_frame, this);
+    decoder_.reset();
+    resp_cap_ = sizeof resp_buf_;
+    uart_.init();
+    uart_.flush_rx();
+
+    last_rx_ms_ = ticks();
+    last_hello_ms_ = 0;   // send the first HELLO on the first tick()
+}
+
+void NetLink::pump_once() noexcept
+{
+    if (pump_) pump_(pump_ctx_);
+}
+
+void NetLink::poll() noexcept
+{
+    uart_.poll_rx();
+    for (;;) {
+        uint8_t buf[128];
+        size_t n = 0;
+        uint8_t b = 0;
+        while (n < sizeof buf && uart_.getc(b)) {
+            buf[n++] = b;
+        }
+        if (n == 0) break;
+        decoder_.feed(buf, n);
+    }
+
+    const uint32_t ce = decoder_.crc_errors();
+    const uint32_t ov = decoder_.oversize();
+    if (ce != crc_errors_) {
+        LOG_WARN("net", "netlink: %lu bad frames (total %lu)", ce - crc_errors_, ce);
+        crc_errors_ = ce;
+    }
+    if (ov != oversize_) {
+        LOG_WARN("net", "netlink: %lu oversize frames", ov - oversize_);
+        oversize_ = ov;
+    }
+}
+
+void NetLink::tick(uint32_t now_ms) noexcept
+{
+    if (ready_) {
+        if (now_ms - last_rx_ms_ >= kSilenceMs) {
+            link_lost();
+            return;
+        }
+        if (now_ms - last_ping_ms_ >= 5000u) {
+            last_ping_ms_ = now_ms;
+            uint8_t token[4];
+            netlink::put_u32(token, now_ms);
+            send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
+        }
+        return;
+    }
+
+    if (now_ms - last_hello_ms_ >= kHelloPeriodMs) {
+        send_hello();
+    }
+}
+
+bool NetLink::wait_ready(uint32_t timeout_ms) noexcept
+{
+    const uint32_t start = ticks();
+    while (!ready_) {
+        poll();
+        pump_once();
+        if (ticks() - start >= timeout_ms) return false;
+        kernel::rtos::sleep_ms(5);
+    }
+    return true;
+}
+
+void NetLink::link_lost() noexcept
+{
+    LOG_WARN("net", "netlink: peer silent for %lu ms", static_cast<unsigned long>(kSilenceMs));
+    ready_ = false;
+    resp_pending_ = false;
+    tx_credit_ = netlink::kRxWindowBytes;
+    rx_outstanding_ = netlink::kRxWindowBytes;
+    last_hello_ms_ = 0;
+    if (uart_.baud() != netlink::kDefaultBaud) {
+        uart_.flush_rx();
+        uart_.set_baud(netlink::kDefaultBaud);
+    }
+    if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+}
+
+bool NetLink::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
+                         uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
+{
+    if (len > netlink::kMaxPayload) return false;
+    const size_t n = netlink::encode_frame(type, static_cast<uint8_t>(chan), flags, req_id,
+                                           payload, len, tx_buf_, sizeof tx_buf_);
+    if (n == 0) return false;
+    uart_.write(tx_buf_, static_cast<uint16_t>(n));
+    ++tx_frames_;
+    return true;
+}
+
+void NetLink::send_hello() noexcept
+{
+    last_hello_ms_ = ticks();
+
+    netlink::Hello hello{};
+    hello.version = netlink::kVersion;
+    hello.max_frame = netlink::kDefaultMaxFrame;
+    hello.features = kFeatures;
+    send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
+               reinterpret_cast<const uint8_t*>(&hello), sizeof hello);
+}
+
+void NetLink::send_window(uint16_t bytes) noexcept
+{
+    uint8_t p[2];
+    netlink::put_u16(p, bytes);
+    send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p);
+}
+
+void NetLink::send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
+{
+    send_frame(netlink::FrameType::Pong, netlink::Chan::Control, 0, req_id, payload, len);
+}
+
+void NetLink::on_frame(const netlink::FrameView& f, void* ctx) noexcept
+{
+    static_cast<NetLink*>(ctx)->handle_frame(f);
+}
+
+void NetLink::handle_frame(const netlink::FrameView& f) noexcept
+{
+    last_rx_ms_ = ticks();
+    ++rx_frames_;
+
+    switch (f.type) {
+    case netlink::FrameType::Hello:
+        handle_hello(f.payload, f.len);
+        break;
+    case netlink::FrameType::HelloAck:
+        handle_hello_ack(f.payload, f.len);
+        break;
+    case netlink::FrameType::Data:
+        if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) {
+            rx_outstanding_ = static_cast<uint16_t>(rx_outstanding_ > f.len
+                                                        ? rx_outstanding_ - f.len : 0u);
+            if (rx_outstanding_ <= netlink::kRxWindowBytes / 2u) {
+                rx_outstanding_ = netlink::kRxWindowBytes;
+                send_window(rx_outstanding_);
+            }
+            if (sink_) sink_(f.payload, f.len, sink_ctx_);
+        }
+        break;
+    case netlink::FrameType::Window:
+        if (f.len >= 2) tx_credit_ = netlink::get_u16(f.payload);
+        break;
+    case netlink::FrameType::Ping:
+        send_pong(f.req_id, f.payload, f.len);
+        break;
+    case netlink::FrameType::Pong:
+        break;
+    case netlink::FrameType::Reset:
+        LOG_WARN("net", "netlink: peer requested reset");
+        ready_ = false;
+        resp_pending_ = false;
+        uart_.flush_rx();
+        uart_.set_baud(netlink::kDefaultBaud);
+        send_hello();
+        break;
+    case netlink::FrameType::Req:
+    case netlink::FrameType::Resp:
+    case netlink::FrameType::Evt:
+    case netlink::FrameType::Log:
+        handle_control(f);
+        break;
+    default:
+        break;
+    }
+}
+
+void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
+{
+    if (len < sizeof(netlink::Hello)) return;
+    netlink::Hello hello{};
+    std::memcpy(&hello, p, sizeof hello);
+    if (hello.version != netlink::kVersion) {
+        LOG_WARN("net", "netlink: peer version %u, expected %u",
+                 static_cast<unsigned>(hello.version), static_cast<unsigned>(netlink::kVersion));
+        return;
+    }
+
+    netlink::HelloAck ack{};
+    ack.version    = netlink::kVersion;
+    ack.max_frame  = netlink::kDefaultMaxFrame;
+    ack.features   = kFeatures;
+    ack.fw_major   = 0;
+    ack.fw_minor   = 1;
+    ack.fw_patch   = 0;
+    ack.reset_reason = 0xFF;
+    ack.needs_provisioning = 0;
+    send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
+               reinterpret_cast<const uint8_t*>(&ack), sizeof ack);
+
+    if (!ready_) {
+        ready_ = true;
+        last_ping_ms_ = ticks();
+        rx_outstanding_ = netlink::kRxWindowBytes;
+        send_window(rx_outstanding_);
+        LOG_INFO("net", "netlink: peer ready (peer-initiated hello)");
+    }
+}
+
+void NetLink::handle_hello_ack(const uint8_t* p, uint8_t len) noexcept
+{
+    if (len < sizeof(netlink::HelloAck)) return;
+    netlink::HelloAck ack{};
+    std::memcpy(&ack, p, sizeof ack);
+    if (ack.version != netlink::kVersion) {
+        LOG_WARN("net", "netlink: HELLO_ACK version %u", static_cast<unsigned>(ack.version));
+        return;
+    }
+
+    peer_version_ = (static_cast<uint32_t>(ack.fw_major) << 16) |
+                    (static_cast<uint32_t>(ack.fw_minor) << 8) |
+                    ack.fw_patch;
+    needs_provisioning_ = ack.needs_provisioning;
+
+    if (!ready_) {
+        ready_ = true;
+        last_ping_ms_ = ticks();
+        rx_outstanding_ = netlink::kRxWindowBytes;
+        send_window(rx_outstanding_);
+        LOG_INFO("net", "netlink: C3 fw %u.%u.%u, peer ready",
+                 static_cast<unsigned>(ack.fw_major), static_cast<unsigned>(ack.fw_minor),
+                 static_cast<unsigned>(ack.fw_patch));
+    }
+}
+
+void NetLink::handle_control(const netlink::FrameView& f) noexcept
+{
+    switch (f.type) {
+    case netlink::FrameType::Resp:
+        if (!resp_pending_ || f.req_id != pending_req_id_ || f.len < 1) return;
+        resp_status_ = static_cast<netlink::Status>(f.payload[0]);
+        resp_len_ = static_cast<uint16_t>(f.len - 1);
+        if (resp_len_ > resp_cap_) resp_len_ = resp_cap_;
+        if (resp_len_ > 0) std::memcpy(resp_buf_, f.payload + 1, resp_len_);
+        resp_pending_ = false;
+        break;
+
+    case netlink::FrameType::Evt:
+        if (f.len < 1) return;
+        switch (static_cast<netlink::Evt>(f.payload[0])) {
+        case netlink::Evt::Up:
+            if (f.len >= 1 + sizeof(netlink::EvtUp)) {
+                netlink::EvtUp up{};
+                std::memcpy(&up, f.payload + 1, sizeof up);
+                uint8_t n = up.ssid_len > sizeof wifi_up_.ssid ? sizeof wifi_up_.ssid : up.ssid_len;
+                std::memcpy(wifi_up_.ssid, up.ssid, n);
+                wifi_up_.ssid[n] = '\0';
+                wifi_up_.rssi = up.rssi;
+                wifi_up_.channel = up.channel;
+                std::memcpy(wifi_up_.bssid, up.bssid, sizeof wifi_up_.bssid);
+                LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
+                         wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
+                         static_cast<int>(wifi_up_.rssi));
+                if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
+            }
+            break;
+        case netlink::Evt::Down:
+            LOG_WARN("net", "wifi down (reason %u)", f.len >= 2 ? static_cast<unsigned>(f.payload[1]) : 0u);
+            if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+            break;
+        case netlink::Evt::LogDrop:
+            if (f.len >= 3) {
+                LOG_WARN("net", "C3 dropped %u log lines", static_cast<unsigned>(netlink::get_u16(f.payload + 1)));
+            }
+            break;
+        }
+        break;
+
+    case netlink::FrameType::Log:
+        if (f.len >= 1) {
+            const unsigned level = f.payload[0];
+            const char* text = reinterpret_cast<const char*>(f.payload + 1);
+            const int n = static_cast<int>(f.len - 1);
+            if (level <= 1)      LOG_DEBUG("c3", "%.*s", n, text);
+            else if (level == 2) LOG_INFO("c3", "%.*s", n, text);
+            else if (level == 3) LOG_WARN("c3", "%.*s", n, text);
+            else                 LOG_CRIT("c3", "%.*s", n, text);
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+bool NetLink::wait_tx_credit(uint16_t bytes) noexcept
+{
+    const uint32_t start = ticks();
+    while (tx_credit_ < bytes) {
+        if (!ready_) return false;
+        poll();
+        pump_once();
+        if (ticks() - start >= 500u) return false;
+        kernel::rtos::sleep_ms(2);
+    }
+    return true;
+}
+
+bool NetLink::send_data(const uint8_t* frame, uint32_t len) noexcept
+{
+    if (!ready_ || !frame || len == 0 || len > netlink::kMaxPayload) return false;
+    if (!wait_tx_credit(static_cast<uint16_t>(len))) return false;
+    tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
+    return send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0,
+                      frame, static_cast<uint16_t>(len));
+}
+
+netlink::Status NetLink::request(netlink::CtrlOp op, const uint8_t* payload, uint16_t len) noexcept
+{
+    return request_frame(netlink::FrameType::Req, static_cast<uint8_t>(op), payload, len);
+}
+
+netlink::Status NetLink::request_frame(netlink::FrameType type, uint8_t op,
+                                       const uint8_t* payload, uint16_t len) noexcept
+{
+    if (!ready_) return netlink::Status::NoLink;
+    if (len > sizeof resp_buf_) return netlink::Status::Invalid;
+
+    uint8_t body[192];
+    if (static_cast<size_t>(len) + 1u > sizeof body) return netlink::Status::Invalid;
+    body[0] = op;
+    if (len > 0 && payload) std::memcpy(body + 1, payload, len);
+
+    const uint16_t req_id = next_req_id_++;
+    if (next_req_id_ == 0) next_req_id_ = 1;
+
+    resp_pending_ = true;
+    pending_req_id_ = req_id;
+    resp_len_ = 0;
+    resp_status_ = netlink::Status::Timeout;
+
+    if (!send_frame(type, netlink::Chan::Control, 0, req_id, body, static_cast<uint16_t>(len + 1u))) {
+        resp_pending_ = false;
+        return netlink::Status::NoLink;
+    }
+
+    const uint32_t start = ticks();
+    while (resp_pending_) {
+        poll();
+        pump_once();
+        if (ticks() - start >= 3000u) {
+            resp_pending_ = false;
+            return netlink::Status::Timeout;
+        }
+        kernel::rtos::sleep_ms(2);
+    }
+    return resp_status_;
+}
+
+netlink::Status NetLink::wifi_config(const char* ssid, const char* pass, bool save) noexcept
+{
+    const size_t ssid_len = ssid ? std::strlen(ssid) : 0u;
+    const size_t pass_len = pass ? std::strlen(pass) : 0u;
+    if (ssid_len == 0 || ssid_len > 32 || pass_len > 64) return netlink::Status::Invalid;
+
+    uint8_t body[128];
+    body[0] = static_cast<uint8_t>(ssid_len);
+    std::memcpy(body + 1, ssid, ssid_len);
+    body[1 + ssid_len] = static_cast<uint8_t>(pass_len);
+    if (pass_len > 0) std::memcpy(body + 2 + ssid_len, pass, pass_len);
+    body[2 + ssid_len + pass_len] = save ? static_cast<uint8_t>(netlink::kWifiSave) : 0u;
+
+    return request(netlink::CtrlOp::WifiConfig, body,
+                   static_cast<uint16_t>(3 + ssid_len + pass_len));
+}
+
+netlink::Status NetLink::wifi_connect() noexcept
+{
+    return request(netlink::CtrlOp::WifiConnect, nullptr, 0);
+}
+
+netlink::Status NetLink::wifi_disconnect() noexcept
+{
+    return request(netlink::CtrlOp::WifiDisconnect, nullptr, 0);
+}
+
+netlink::Status NetLink::stats(netlink::LinkStats& out) noexcept
+{
+    resp_cap_ = sizeof out;
+    const netlink::Status st = request(netlink::CtrlOp::Stats, nullptr, 0);
+    if (st == netlink::Status::Ok && resp_len_ == sizeof out) {
+        std::memcpy(&out, resp_buf_, sizeof out);
+    }
+    resp_cap_ = sizeof resp_buf_;
+    return st;
+}
+
+netlink::Status NetLink::ota_begin(uint32_t size, const uint8_t* sha256) noexcept
+{
+    netlink::OtaBegin begin{};
+    begin.size = size;
+    std::memcpy(begin.sha256, sha256, sizeof begin.sha256);
+    return request(netlink::CtrlOp::OtaBegin,
+                   reinterpret_cast<const uint8_t*>(&begin), sizeof begin);
+}
+
+bool NetLink::ota_write(const uint8_t* data, uint16_t len) noexcept
+{
+    return send_data(data, len);
+}
+
+netlink::Status NetLink::ota_end() noexcept
+{
+    return request(netlink::CtrlOp::OtaEnd, nullptr, 0);
+}
+
+netlink::Status NetLink::ota_abort() noexcept
+{
+    return request(netlink::CtrlOp::OtaAbort, nullptr, 0);
+}
+
+bool NetLink::upgrade_baud() noexcept
+{
+    if (fast_baud_tried_ || !ready_) return false;
+    fast_baud_tried_ = 1;
+
+    uint8_t rate[4];
+    netlink::put_u32(rate, netlink::kFastBaud);
+    const netlink::Status st = request_frame(netlink::FrameType::Baud, 0, rate, sizeof rate);
+    if (st != netlink::Status::Ok) {
+        LOG_WARN("net", "baud upgrade refused (status %u)", static_cast<unsigned>(st));
+        return false;
+    }
+
+    // The C3 has fully transmitted its Resp before switching (polled TX), so both
+    // sides change the divisor now and meet again in a fresh HELLO handshake.
+    kernel::rtos::sleep_ms(10);
+    ready_ = false;
+    uart_.flush_rx();
+    uart_.set_baud(netlink::kFastBaud);
+    last_hello_ms_ = 0;
+
+    if (wait_ready(1500)) {
+        LOG_INFO("net", "netlink: %lu baud", static_cast<unsigned long>(netlink::kFastBaud));
+        return true;
+    }
+    LOG_WARN("net", "netlink: %lu baud handshake failed, back to %lu",
+             static_cast<unsigned long>(netlink::kFastBaud),
+             static_cast<unsigned long>(netlink::kDefaultBaud));
+    uart_.flush_rx();
+    uart_.set_baud(netlink::kDefaultBaud);
+    last_hello_ms_ = 0;
+    return false;
+}
+
+void NetLink::uart_isr() noexcept
+{
+    NetLinkUart::handle_isr();
+}
+
+} // namespace net

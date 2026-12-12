@@ -32,6 +32,9 @@ struct FakeBoard {
     std::string tx_log;
     bool quiet = false;
     bool rebooted = false;
+    int  wifi_connect_calls = 0;
+    int  wifi_disconnect_calls = 0;
+    std::string wifi_last_arg;
 
     std::map<std::string, std::vector<uint8_t>> files;
     std::string writing_path;
@@ -39,6 +42,7 @@ struct FakeBoard {
     bool writing = false;
 
     KernelFsApi fs{};
+    kernel::UartLoader::Hooks hooks{};
     kernel::UartLoader loader;
 
     static FakeBoard* s_self;
@@ -92,7 +96,21 @@ struct FakeBoard {
         };
         h.fs        = &fs;
         h.ctx       = this;
-        loader.set_hooks(h);
+        h.wifi      = [](const char* arg, char* out, size_t cap, void* c) -> bool {            auto* self = static_cast<FakeBoard*>(c);
+            self->wifi_last_arg = arg;
+            if (std::strcmp(arg, "connect") == 0) {
+                ++self->wifi_connect_calls;
+            } else if (std::strcmp(arg, "disconnect") == 0) {
+                ++self->wifi_disconnect_calls;
+            } else if (arg[0] != '\0' && std::strcmp(arg, "status") != 0) {
+                std::snprintf(out, cap, "usage: !WIFI [status|connect|disconnect]\n");
+                return false;
+            }
+            std::snprintf(out, cap, "!OK ready=1 wifi=up ssid=\"lab\" rssi=-52 ip=192.168.1.5\n");
+            return true;
+        };
+        hooks       = h;
+        loader.set_hooks(hooks);
     }
 
     std::string send(const std::string& line)
@@ -170,6 +188,37 @@ TEST_CASE("!BOOT forwards its argument and reports usage errors")
     CHECK(b.send("!BOOT") == "!OK ok:\n");
     CHECK(b.send("!BOOT normal") == "!OK ok:normal\n");
     CHECK(b.send("!BOOT bogus").rfind("!ERR usage", 0) == 0);
+}
+
+TEST_CASE("!WIFI defaults to status, forwards control verbs and rejects unknown ones")
+{
+    FakeBoard b;
+    const std::string status = "!OK ready=1 wifi=up ssid=\"lab\" rssi=-52 ip=192.168.1.5\n";
+
+    CHECK(b.send("!WIFI") == status);
+    CHECK(b.wifi_last_arg.empty());
+
+    CHECK(b.send("!WIFI status") == status);
+    CHECK(b.wifi_last_arg == "status");
+
+    CHECK(b.send("!WIFI connect") == status);
+    CHECK(b.wifi_connect_calls == 1);
+
+    CHECK(b.send("!WIFI disconnect") == status);
+    CHECK(b.wifi_disconnect_calls == 1);
+
+    const std::string bad = b.send("!WIFI scan");
+    CHECK(bad.rfind("!ERR usage: !WIFI", 0) == 0);
+    CHECK(b.wifi_connect_calls == 1);
+    CHECK(b.wifi_disconnect_calls == 1);
+}
+
+TEST_CASE("!WIFI reports unavailability when no hook is bound")
+{
+    FakeBoard b;
+    b.hooks.wifi = nullptr;
+    b.loader.set_hooks(b.hooks);
+    CHECK(b.send("!WIFI").rfind("!ERR wifi control unavailable", 0) == 0);
 }
 
 TEST_CASE("corrupted chunk CRC is rejected without corrupting transfer")

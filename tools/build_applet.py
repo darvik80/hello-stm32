@@ -3,12 +3,12 @@
 
     python tools/build_applet.py [--cxx arm-none-eabi-g++] [--out build/apps] [name ...]
 
-An applet lives in src-applet/<name>/ with entry point <name>_applet.cpp; any other
+An applet lives in applets/<name>/ with entry point <name>_applet.cpp; any other
 *.cpp in that folder and any shared firmware sources listed in EXTRA_SOURCES are compiled
 and linked into the same image. Nothing about its address is fixed: it is linked at 0 and
 the core relocates it when it loads it. The output file is
 
-    AppletHeader (48 bytes, src-rtos/applet/applet_abi.h)
+    AppletHeader (48 bytes, targets/stm32/src/applet/applet_abi.h)
     image        the linked bytes, from 0 up to the end of .data
     relocations  one uint32 per absolute address in the image (the image offset of the word)
 
@@ -17,7 +17,7 @@ are listed; PC-relative branches stay as they are, since the whole image moves t
 The build stops on any other kind of absolute relocation (for example movw/movt pairs):
 the image would not be relocatable. -mword-relocations keeps the compiler from making them.
 
-Applets are built without libc (src-applet/runtime/applet_rt.c supplies the few string
+Applets are built without libc (applets/runtime/applet_rt.c supplies the few string
 and memory functions they use).
 """
 
@@ -39,7 +39,7 @@ APPLET_MAGIC = 0x4C505041          # "APPL" little-endian
 HEADER_FMT = "<IHHIIII16sII"       # AppletHeader, 48 bytes
 NAME_CAP = 16
 NAME_RE = re.compile(r"[a-z0-9_]{1,%d}" % (NAME_CAP - 1))
-IMAGE_LIMIT = 32 * 1024            # heap budget for applet images (ld/STM32F407VE.ld)
+IMAGE_LIMIT = 32 * 1024            # heap budget for applet images (targets/stm32/ld/STM32F407VE.ld)
 
 # ELF constants (32-bit little-endian).
 SHT_REL = 9
@@ -56,14 +56,14 @@ COMMON_FLAGS = [
     "-ffunction-sections", "-fdata-sections", "-fno-common",
     "-fno-asynchronous-unwind-tables",
     "-Wall", "-Wextra", "-Wshadow",
-    "-I", str(ROOT / "src-rtos"), "-I", str(ROOT / "src-applet"),
+    "-I", str(ROOT / "targets" / "stm32" / "src"), "-I", str(ROOT / "applets"),
     "-I", str(ROOT / "third_party/etl/include"),
 ]
 CXX_FLAGS = [
     "-std=gnu++17",
     "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit",
 ]
-RUNTIME_SOURCES = ["src-applet/runtime/applet_rt.c"]
+RUNTIME_SOURCES = ["applets/runtime/applet_rt.c"]
 
 
 def tool(cxx: str, name: str) -> str:
@@ -90,19 +90,19 @@ def run(cmd: list[str]) -> None:
 # Firmware sources an applet compiles in besides the .cpp files of its own folder.
 # The http applet answers with the router and the 404 page that the firmware used to carry.
 EXTRA_SOURCES = {
-    "http": ["src-rtos/web/web_router.cpp"],
-    "site": ["src-rtos/web/assets/not_found_page.cpp"],
-    "coap": ["src-rtos/coap/coap_codec.cpp"],
-    "mqtt": ["src-rtos/mqtt/mqtt_codec.cpp", "src-rtos/mqtt/mqtt_frame.cpp"],
-    "uart": ["src-rtos/kernel/uart_loader.cpp"],
-    "rpc": ["src-rtos/kernel/uart_loader.cpp"],
+    "http": ["targets/stm32/src/web/web_router.cpp"],
+    "site": ["targets/stm32/src/web/assets/not_found_page.cpp"],
+    "coap": ["targets/stm32/src/coap/coap_codec.cpp"],
+    "mqtt": ["targets/stm32/src/mqtt/mqtt_codec.cpp", "targets/stm32/src/mqtt/mqtt_frame.cpp"],
+    "uart": ["targets/stm32/src/kernel/uart_loader.cpp"],
+    "rpc": ["targets/stm32/src/kernel/uart_loader.cpp"],
 }
 
 
 def discover() -> dict[str, pathlib.Path]:
-    """Every src-applet/<name>/<name>_applet.cpp is an applet named <name>."""
+    """Every applets/<name>/<name>_applet.cpp is an applet named <name>."""
     found: dict[str, pathlib.Path] = {}
-    for folder in sorted((ROOT / "src-applet").iterdir()):
+    for folder in sorted((ROOT / "applets").iterdir()):
         src = folder / f"{folder.name}_applet.cpp"
         if folder.is_dir() and src.is_file():
             if not NAME_RE.fullmatch(folder.name):
@@ -164,7 +164,7 @@ def absolute_words(elf: pathlib.Path, image_size: int, name: str) -> list[int]:
 
 
 def linker_script(out_dir: pathlib.Path) -> pathlib.Path:
-    template = (ROOT / "src-applet" / "applet.ld").read_text(encoding="utf-8")
+    template = (ROOT / "applets" / "applet.ld").read_text(encoding="utf-8")
     path = out_dir / "applet.ld"
     path.write_text(template.replace("@SIZE@", str(IMAGE_LIMIT)), encoding="utf-8")
     return path
@@ -248,7 +248,7 @@ def build(name: str, entry: pathlib.Path, cxx: str, out_dir: pathlib.Path) -> pa
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("names", nargs="*",
-                        help="applets to build (default: every src-applet/<name>/<name>_applet.cpp)")
+                        help="applets to build (default: every applets/<name>/<name>_applet.cpp)")
     parser.add_argument("--cxx", default="arm-none-eabi-g++",
                         help="ARM GCC C++ driver (default: arm-none-eabi-g++ on PATH)")
     parser.add_argument("--out", default=str(ROOT / "build" / "apps"),

@@ -3,7 +3,7 @@
     Writes the Wi-Fi and Cogitor IoT credentials block to STM32F407 Flash.
 
 .DESCRIPTION
-    Builds the 402-byte block described in src-rtos/board/device_secrets.h from the
+    Builds the 402-byte block described in targets/stm32/src/board/device_secrets.h from the
     PROV_* environment variables (set by the provision_secrets CMake target) and
     programs it at 0x08060000 (Flash Sector 7) with OpenOCD. Sector 7 is erased
     as a whole, so FlashConfig log records restart with it; the firmware image
@@ -47,7 +47,7 @@ function Get-ProvValue([string]$Name) {
     if ($ProvValues.ContainsKey($Name)) { return [string]$ProvValues[$Name] }
     return [Environment]::GetEnvironmentVariable($Name)
 }
-# Field layout: must match struct Blob in src-rtos/board/device_secrets.h.
+# Field layout: must match struct Blob in targets/stm32/src/board/device_secrets.h.
 $Fields = @(
     @{ Env = 'PROV_WIFI_SSID';   Offset = 8;   Cap = 33; Required = $true  },
     @{ Env = 'PROV_WIFI_PASS';   Offset = 41;  Cap = 65; Required = $false },

@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 
-#include "kernel/net_ipd.h"
 #include "kernel/net_mux.h"
 
 namespace {
@@ -142,68 +141,20 @@ TEST_CASE("NetMux enforces driver max_sockets limit and separates outbound from 
     CHECK(drv.srv_port == 0);
 }
 
-TEST_CASE("NetIpdParser demultiplexes lines, CONNECT, CLOSED, prompts and raw +IPD bytes")
+TEST_CASE("NetDriver netctl surface reports unsupported by default")
 {
-    struct Events {
-        std::vector<std::string> lines;
-        std::vector<uint8_t>     connects;
-        std::vector<uint8_t>     closes;
-        int                      prompts = 0;
-        std::vector<std::pair<uint8_t, std::string>> payloads;
-    } ev;
+    MockNetDriver drv;
+    KernelNetCtlStatus st{};
+    const uint8_t sha[32]{};
+    const uint8_t byte = 0;
 
-    kernel::NetIpdParser::Sink sink{};
-    sink.ctx = &ev;
-    sink.on_line = [](const char* l, size_t n, void* c) {
-        static_cast<Events*>(c)->lines.emplace_back(l, n);
-    };
-    sink.on_prompt = [](void* c) { ++static_cast<Events*>(c)->prompts; };
-    sink.on_connect = [](uint8_t id, void* c) { static_cast<Events*>(c)->connects.push_back(id); };
-    sink.on_close = [](uint8_t id, void* c) { static_cast<Events*>(c)->closes.push_back(id); };
-    sink.on_recv = [](uint8_t id, const uint8_t* d, uint32_t n, void* c) {
-        static_cast<Events*>(c)->payloads.push_back({id, std::string(reinterpret_cast<const char*>(d), n)});
-    };
-
-    kernel::NetIpdParser parser(sink);
-
-    // Feed mixed stream including raw binary bytes (0x00, 0x0A) inside +IPD.
-    std::string stream =
-        "OK\r\n"
-        "0,CONNECT\r\n"
-        "\r\n+IPD,0,12:GET / HTTP/1"
-        "+IPD,4,5:";
-    stream.push_back('\x00');
-    stream.push_back('\x0A');
-    stream.push_back('\xFF');
-    stream.push_back('A');
-    stream.push_back('B');
-    stream += ">0,CLOSED\r\n";
-
-    // Feed byte-by-byte to stress state transitions.
-    for (char ch : stream) {
-        const uint8_t b = static_cast<uint8_t>(ch);
-        parser.feed(&b, 1);
-    }
-
-    REQUIRE(ev.lines.size() == 1);
-    CHECK(ev.lines[0] == "OK");
-    REQUIRE(ev.connects.size() == 1);
-    CHECK(ev.connects[0] == 0);
-    REQUIRE(ev.closes.size() == 1);
-    CHECK(ev.closes[0] == 0);
-    CHECK(ev.prompts == 1);
-
-    // Reassemble per-socket payloads (chunked by byte-by-byte flush).
-    std::string s0, s4;
-    for (const auto& p : ev.payloads) {
-        if (p.first == 0) s0 += p.second;
-        if (p.first == 4) s4 += p.second;
-    }
-    CHECK(s0 == "GET / HTTP/1");
-    CHECK(s4.size() == 5);
-    CHECK(static_cast<uint8_t>(s4[0]) == 0x00);
-    CHECK(static_cast<uint8_t>(s4[1]) == 0x0A);
-    CHECK(static_cast<uint8_t>(s4[2]) == 0xFF);
+    CHECK_FALSE(drv.ctl_status(st));
+    CHECK_FALSE(drv.ctl_wifi_connect());
+    CHECK_FALSE(drv.ctl_wifi_disconnect());
+    CHECK_FALSE(drv.ctl_ota_begin(1, sha));
+    CHECK_FALSE(drv.ctl_ota_write(&byte, 1));
+    CHECK_FALSE(drv.ctl_ota_end());
+    drv.ctl_ota_abort();
 }
 
 } // namespace

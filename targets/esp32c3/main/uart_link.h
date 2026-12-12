@@ -1,0 +1,42 @@
+#ifndef UART_LINK_H
+#define UART_LINK_H
+
+#include <cstddef>
+#include <cstdint>
+
+/**
+ * @brief UART1 byte pipe to the STM32 netlink port.
+ *
+ * TX is blocking and waits for the shifter to drain, which is what the baud
+ * switch relies on; RX is polled from the driver ring and never blocks.
+ */
+class UartLink {
+public:
+    /** @brief TX pin (C3 -> STM32 RX). */
+    static constexpr int kTxPin = 4;
+    /** @brief RX pin (C3 <- STM32 TX). */
+    static constexpr int kRxPin = 5;
+
+    /**
+     * @brief Install the driver and start at @p baud.
+     * @return false when the UART driver could not be installed.
+     */
+    bool init(uint32_t baud) noexcept;
+
+    /** @brief Read whatever the driver has buffered; never waits. */
+    size_t read(uint8_t* out, size_t cap) noexcept;
+
+    /** @brief Transmit @p len bytes and wait until they leave the shifter. */
+    bool write(const uint8_t* data, size_t len) noexcept;
+
+    /** @brief Drain the transmitter, then apply @p baud and flush stale RX. */
+    bool set_baud(uint32_t baud) noexcept;
+
+    /** @brief Current line rate in bit/s. */
+    uint32_t baud() const noexcept { return baud_; }
+
+private:
+    uint32_t baud_ = 0;
+};
+
+#endif // UART_LINK_H

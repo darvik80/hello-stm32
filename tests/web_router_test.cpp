@@ -13,7 +13,6 @@
 #include <cstring>
 #include <initializer_list>
 
-#include "esp-at/esp_at.h"
 #include "web/web_router.h"
 
 using Action = WebRouter::Action;

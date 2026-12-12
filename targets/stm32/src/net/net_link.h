@@ -1,0 +1,170 @@
+#ifndef NET_NET_LINK_H
+#define NET_NET_LINK_H
+
+#include <cstdint>
+
+#include "net/net_link_uart.h"
+#include "netlink/net_link_codec.h"
+#include "netlink/net_link_proto.h"
+
+namespace net {
+
+/**
+ * @brief STM32 side of the netlink protocol: handshake, credits, control ops.
+ *
+ * The peer is an ESP32-C3 that bridges 802.3 frames between its Wi-Fi station
+ * and this UART link. The class owns framing, the HELLO/ACK handshake, the byte
+ * credit windows in both directions, heartbeat timing and the control request
+ * correlation. It knows nothing about lwIP or sockets: received 802.3 frames go
+ * to a sink callback, and the owner feeds outgoing frames through send_data().
+ *
+ * Only the network thread may call these methods; callbacks also run there.
+ */
+class NetLink {
+public:
+    /** @brief Sink for one bridged 802.3 frame. */
+    using DataSink = void (*)(const uint8_t* frame, uint32_t len, void* ctx);
+    /** @brief Runs lwIP timers while this class waits for the peer. */
+    using PumpFn = void (*)(void* ctx);
+
+    /** @brief Wi-Fi association report delivered by the C3. */
+    struct WifiUp {
+        int8_t  rssi;
+        uint8_t channel;
+        uint8_t bssid[6];
+        char    ssid[33];
+    };
+
+    NetLink() noexcept = default;
+
+    /** @brief Bind the receive/transmit paths and start the UART. */
+    void init(DataSink sink, void* sink_ctx, PumpFn pump, void* pump_ctx) noexcept;
+
+    /** @brief Drain the UART through the COBS decoder. */
+    void poll() noexcept;
+
+    /** @brief Handshake and heartbeat maintenance; call every pass with ticks_ms(). */
+    void tick(uint32_t now_ms) noexcept;
+
+    /** @brief true once HELLO/HELLO_ACK completed and the peer answers heartbeats. */
+    bool ready() const noexcept { return ready_; }
+
+    /** @brief Last negotiated line rate in bit/s. */
+    uint32_t baud() const noexcept { return uart_.baud(); }
+
+    /** @brief Send one bridged 802.3 frame, waiting for peer credit. */
+    bool send_data(const uint8_t* frame, uint32_t len) noexcept;
+
+    /** @brief Ask the peer to join @p ssid; @p save persists it in C3 NVS. */
+    netlink::Status wifi_config(const char* ssid, const char* pass, bool save) noexcept;
+    /** @brief Reconnect using the credentials the C3 already holds. */
+    netlink::Status wifi_connect() noexcept;
+    /** @brief Drop the Wi-Fi association. */
+    netlink::Status wifi_disconnect() noexcept;
+
+    /** @brief Fetch the peer's link statistics. */
+    netlink::Status stats(netlink::LinkStats& out) noexcept;
+
+    /** @brief Begin a C3 firmware update of @p size bytes with SHA-256 @p sha256. */
+    netlink::Status ota_begin(uint32_t size, const uint8_t sha256[32]) noexcept;
+    /** @brief Send one image chunk (Data frame); waits for peer credit. */
+    bool ota_write(const uint8_t* data, uint16_t len) noexcept;
+    /** @brief Finish the image; the C3 verifies it and restarts. */
+    netlink::Status ota_end() noexcept;
+    /** @brief Discard the partial image. */
+    netlink::Status ota_abort() noexcept;
+
+    /** @brief Try kFastBaud for throughput; falls back to kDefaultBaud on silence. */
+    bool upgrade_baud() noexcept;
+
+    /** @brief Last Wi-Fi report (valid after the first Evt::Up). */
+    const WifiUp& wifi_up() const noexcept { return wifi_up_; }
+
+    /** @brief Callback invoked when the C3 reports association / loss. */
+    void set_wifi_cb(void (*fn)(bool up, void* ctx), void* ctx) noexcept
+    {
+        wifi_cb_ = fn;
+        wifi_cb_ctx_ = ctx;
+    }
+
+    /** @brief Non-fatal framing counters since boot. */
+    uint32_t crc_errors() const noexcept { return crc_errors_; }
+    uint32_t oversize() const noexcept { return oversize_; }
+    uint32_t rx_frames() const noexcept { return rx_frames_; }
+    uint32_t tx_frames() const noexcept { return tx_frames_; }
+
+    /** @brief C3 firmware version from the last HELLO_ACK. */
+    uint32_t peer_version() const noexcept { return peer_version_; }
+    /** @brief 1 when the C3 reports an empty credential store. */
+    bool peer_needs_provisioning() const noexcept { return needs_provisioning_ != 0; }
+
+    /** @brief Handle the USART3 interrupt from the application IRQ handler. */
+    static void uart_isr() noexcept;
+
+private:
+    static constexpr uint32_t kHelloPeriodMs = 500u;
+    static constexpr uint32_t kSilenceMs     = 3000u;
+    static constexpr uint16_t kFeatures =
+        netlink::kFeatureBaud | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta;
+
+    static void on_frame(const netlink::FrameView& f, void* ctx) noexcept;
+    void handle_frame(const netlink::FrameView& f) noexcept;
+    void handle_control(const netlink::FrameView& f) noexcept;
+    void handle_hello(const uint8_t* p, uint8_t len) noexcept;
+    void handle_hello_ack(const uint8_t* p, uint8_t len) noexcept;
+
+    bool send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
+                    uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
+    void send_hello() noexcept;
+    void send_window(uint16_t bytes) noexcept;
+    void send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
+
+    netlink::Status request(netlink::CtrlOp op, const uint8_t* payload, uint16_t len) noexcept;
+    netlink::Status request_frame(netlink::FrameType type, uint8_t op,
+                                  const uint8_t* payload, uint16_t len) noexcept;
+    bool wait_ready(uint32_t timeout_ms) noexcept;
+    void pump_once() noexcept;
+    bool wait_tx_credit(uint16_t bytes) noexcept;
+    void link_lost() noexcept;
+
+    NetLinkUart            uart_;
+    netlink::Decoder       decoder_;
+
+    DataSink               sink_ = nullptr;
+    void*                  sink_ctx_ = nullptr;
+    PumpFn                 pump_ = nullptr;
+    void*                  pump_ctx_ = nullptr;
+    void (*wifi_cb_)(bool, void*) = nullptr;
+    void*                  wifi_cb_ctx_ = nullptr;
+
+    bool                   ready_ = false;
+    uint32_t               last_rx_ms_ = 0;
+    uint32_t               last_hello_ms_ = 0;
+    uint32_t               last_ping_ms_ = 0;
+    uint16_t               next_req_id_ = 1;
+    uint16_t               pending_req_id_ = 0;
+    bool                   resp_pending_ = false;
+    netlink::Status        resp_status_ = netlink::Status::Timeout;
+    uint8_t                resp_buf_[160]{};
+    uint16_t               resp_len_ = 0;
+    uint16_t               resp_cap_ = 0;
+
+    uint16_t               tx_credit_ = netlink::kRxWindowBytes;  ///< Bytes the C3 lets us send.
+    uint16_t               rx_outstanding_ = netlink::kRxWindowBytes;
+
+    uint32_t               crc_errors_ = 0;
+    uint32_t               oversize_ = 0;
+    uint32_t               rx_frames_ = 0;
+    uint32_t               tx_frames_ = 0;
+    uint32_t               peer_version_ = 0;
+    uint8_t                needs_provisioning_ = 0;
+    uint8_t                fast_baud_tried_ = 0;
+
+    WifiUp                 wifi_up_{};
+
+    uint8_t                tx_buf_[netlink::kMaxEncodedWire]{};
+};
+
+} // namespace net
+
+#endif

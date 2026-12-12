@@ -7,7 +7,6 @@
 
 #include "coap/coap_client.h"
 #include "coap/coap_codec.h"
-#include "esp-at/esp_at_ipd.h"
 #include "iot/iot_coap_client.h"
 
 namespace {
@@ -319,25 +318,6 @@ TEST_CASE("IotCoapClient connect, telemetry, attributes, NTP, Observe desired & 
 
     CHECK(iot.disconnect() == MqttStatus::Ok);
     CHECK(!iot.connected());
-}
-
-TEST_CASE("EspAtIpdParser datagram mode preserves UDP frame boundaries") {
-    EspAtIpdParser p;
-    p.set_stream_conn_id(4);
-    p.set_datagram_mode(true);
-
-    const char raw[] = "+IPD,4,3:abc+IPD,4,4:defg";
-    for (size_t i = 0; i < sizeof(raw) - 1; ++i) {
-        p.feed(static_cast<uint8_t>(raw[i]));
-    }
-
-    CHECK(p.datagram_available() == 2);
-    uint8_t buf[16]{};
-    REQUIRE(p.read_datagram(buf, sizeof buf) == 3);
-    CHECK(std::memcmp(buf, "abc", 3) == 0);
-    REQUIRE(p.read_datagram(buf, sizeof buf) == 4);
-    CHECK(std::memcmp(buf, "defg", 4) == 0);
-    CHECK(p.datagram_available() == 0);
 }
 
 TEST_CASE("CoapCodec round-trips Block1, Block2 and Size1 options (RFC 7959)") {

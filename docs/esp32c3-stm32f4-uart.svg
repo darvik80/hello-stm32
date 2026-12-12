@@ -15,7 +15,7 @@
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="60" y="52" font-size="34" font-weight="700" fill="#0f172a">
-      STM32F4 → ESP32-C3: интернет-шлюз по UART (ESP-AT)
+      STM32F4 → ESP32-C3: прозрачный мост 802.3 по UART (netlink)
     </text>
     <text x="60" y="84" font-size="17" fill="#475569">
       STM32F4xx — контроллер, ESP32-C3 — WiFi-модем. 4 провода, 115200 8N1, без flow control.
@@ -25,7 +25,7 @@
     <rect x="60" y="140" width="360" height="470" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
     <path d="M 60 154 Q 60 140 74 140 L 406 140 Q 420 140 420 154 L 420 196 L 60 196 Z" fill="#0e7490"/>
     <text x="84" y="170" font-size="22" font-weight="700" fill="#ffffff">ESP32-C3</text>
-    <text x="84" y="188" font-size="13" fill="#cffafe">модуль с ESP-AT · WiFi-шлюз</text>
+    <text x="84" y="188" font-size="13" fill="#cffafe">модуль-мост L2 · WiFi STA</text>
 
     <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
       <text x="402" y="256">3V3 / VIN</text>
@@ -100,7 +100,7 @@
       <text x="104" y="778">RX контроллера ← TX модуля.</text>
       <text x="88" y="808">• 115200 8N1, без flow control — RTS/CTS не подключены.</text>
       <text x="88" y="838">• STM32 не управляет RST/BOOT модуля: только UART,</text>
-      <text x="104" y="862">прошивка модуля = ESP-AT (команды AT).</text>
+      <text x="104" y="862">прошивка модуля = мост 802.3 (netlink, OTA).</text>
 
       <text x="790" y="724">• STM32-сторона: USART3 = PB10 (TX) / PB11 (RX), AF7.</text>
       <text x="790" y="754">• ESP32-C3 по умолчанию: UART0 = GPIO21 (TX) / GPIO20 (RX).</text>

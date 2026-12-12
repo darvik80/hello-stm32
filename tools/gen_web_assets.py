@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate the built-in web pages from their HTML sources.
 
-Each page in PAGES is read from src-rtos/web/assets/html/<name>.html, compressed
+Each page in PAGES is read from targets/stm32/src/web/assets/html/<name>.html, compressed
 with gzip (level 9, mtime 0, so the output is reproducible) and written as a C
-byte array to src-rtos/web/assets/<name>_page.cpp. The server sends these bytes
+byte array to targets/stm32/src/web/assets/<name>_page.cpp. The server sends these bytes
 with "Content-Encoding: gzip", so the device never decompresses anything.
 
 Only the 404 page is built in. The site (index.html and its images) is stored on
@@ -16,7 +16,7 @@ import gzip
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "src-rtos" / "web" / "assets"
+ASSETS = ROOT / "targets" / "stm32" / "src" / "web" / "assets"
 
 # source file stem -> C++ namespace (and generated file stem)
 PAGES = {

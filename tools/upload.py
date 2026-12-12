@@ -75,7 +75,7 @@ def main() -> int:
     parser.add_argument("--token", default=os.environ.get("UPLOAD_TOKEN", ""),
                         help="upload token (default: $UPLOAD_TOKEN)")
     parser.add_argument("--timeout", type=float, default=120.0,
-                        help="socket timeout in seconds (large files over ESP-AT are slow)")
+                        help="socket timeout in seconds (large files over Wi-Fi are slow)")
     args = parser.parse_args()
 
     if not args.token:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Upload applets or files directly to the STM32 board over UART (USART2) or ST-Link SWD.
 
-Uses the line-based ASCII+Base64+CRC32 protocol handled by src-rtos/kernel/uart_loader.cpp.
+Uses the line-based ASCII+Base64+CRC32 protocol handled by targets/stm32/src/kernel/uart_loader.cpp.
 Zero network applets are needed on the board — suitable for bootstrapping a blank flash or
 recovering after an ABI bump.
 

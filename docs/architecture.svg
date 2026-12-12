@@ -79,10 +79,10 @@
   <text x="136" y="368" text-anchor="middle" font-size="11" fill="#334155">boot_guard (BKPSRAM)</text>
 
   <rect x="252" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
-  <text x="352" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">esp-driver (prio 0, 2 КБ)</text>
-  <text x="352" y="336" text-anchor="middle" font-size="11" fill="#334155">NetMux (до 5 сокетов)</text>
-  <text x="352" y="352" text-anchor="middle" font-size="11" fill="#334155">EspAtNetDriver (AT + IPD)</text>
-  <text x="352" y="368" text-anchor="middle" font-size="11" fill="#334155">EspUart (USART3 DMA RX)</text>
+  <text x="352" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">net-driver (prio 0, 4 КБ)</text>
+  <text x="352" y="336" text-anchor="middle" font-size="11" fill="#334155">NetMux (до 8 сокетов) · lwIP 2.2</text>
+  <text x="352" y="352" text-anchor="middle" font-size="11" fill="#334155">LwipNetDriver (wl0 / eth0)</text>
+  <text x="352" y="368" text-anchor="middle" font-size="11" fill="#334155">NetLink (USART3 DMA RX)</text>
 
   <rect x="468" y="298" width="200" height="88" rx="7" fill="#ffffff" stroke="#4ade80" stroke-width="1.3"/>
   <text x="568" y="318" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">KernelCrypto</text>
@@ -100,6 +100,6 @@
   <rect x="20" y="418" width="880" height="64" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.5"/>
   <text x="36" y="440" font-size="12" font-weight="700" fill="#334155">ЖЕЛЕЗО · STM32F407VET6 (168 МГц, 512 КБ Flash, 128 КБ SRAM, 64 КБ CCMRAM)</text>
   <text x="36" y="464" font-size="11.5" fill="#475569">
-    USART3 → ESP32-C3 (Wi-Fi)   |   SPI1 → W25Q16 (2 МБ)   |   SDIO → microSD   |   USART2 / SWD → консоль и загрузчик   |   LED PA1 / PD12
+    USART3 → ESP32-C3 (мост 802.3)   |   SPI1 → W25Q16 (2 МБ)   |   SDIO → microSD   |   USART2 / SWD → консоль и загрузчик   |   LED PA1 / PD12
   </text>
 </svg>
