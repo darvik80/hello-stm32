@@ -5,6 +5,7 @@
  */
 
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,12 @@ struct IotTestHost {
     KernelLogSink   sink = nullptr;
     void*           sink_ctx = nullptr;
 
+    // In-memory /flash for cfg/iot.json reads and writes.
+    std::map<std::string, std::string> files;
+    std::string     fs_open_path;
+    std::string     fs_write_path;
+    std::string     fs_write_buf;
+
     IotTestHost()
     {
         active = this;
@@ -144,6 +151,40 @@ struct IotTestHost {
         cfg_api.iot_device    = []() { return "stm32"; };
         cfg_api.iot_token     = []() { return "tok_secret"; };
         cfg_api.iot_dtls      = []() { return active->dtls; };
+
+        fs_api.mounted = [](KernelVolume) { return 1; };
+        fs_api.open_read = [](KernelVolume, const char* path, uint32_t* size) {
+            auto it = active->files.find(path ? path : "");
+            if (it == active->files.end()) return 0;
+            active->fs_open_path = it->first;
+            *size = static_cast<uint32_t>(it->second.size());
+            return 1;
+        };
+        fs_api.read_at = [](KernelVolume, uint32_t off, uint8_t* dst, uint32_t cap) {
+            auto it = active->files.find(active->fs_open_path);
+            if (it == active->files.end()) return -1;
+            uint32_t n = 0;
+            while (n < cap && off + n < it->second.size()) {
+                dst[n] = static_cast<uint8_t>(it->second[off + n]);
+                ++n;
+            }
+            return static_cast<int>(n);
+        };
+        fs_api.close_read = [](KernelVolume) { active->fs_open_path.clear(); };
+        fs_api.write_begin = [](KernelVolume, const char* path) {
+            active->fs_write_path = path ? path : "";
+            active->fs_write_buf.clear();
+            return 1;
+        };
+        fs_api.write_chunk = [](KernelVolume, const uint8_t* data, uint32_t len) {
+            active->fs_write_buf.append(reinterpret_cast<const char*>(data), len);
+            return 1;
+        };
+        fs_api.write_end = [](KernelVolume) {
+            active->files[active->fs_write_path] = active->fs_write_buf;
+            return 1;
+        };
+        fs_api.write_abort = [](KernelVolume) { active->fs_write_buf.clear(); };
 
         kernel::NetMux::bind_api(&mux, net_api);
 
@@ -667,6 +708,67 @@ TEST_CASE("transport.set schedules a hot-switch to the other transport") {
     CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
     CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
     h.advance_ms(60);    // connect timer armed by attach_transport
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
+}
+
+TEST_CASE("iot.app starts on the transport saved in cfg/iot.json") {
+    IotTestHost h;
+    h.files["cfg/iot.json"] =
+        "{\"logsEnabled\":true,\"logLevel\":\"info\",\"transport\":\"mqtt\"}";
+    char err[64] = {};
+    // Booting with both transports running must not override the saved choice.
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("mqtt", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
+    h.advance_ms(60);
+    REQUIRE(!h.drv.sent.empty());
+    CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
+}
+
+TEST_CASE("transport.set saves the choice and a later iot start keeps it") {
+    IotTestHost h;
+    char err[64] = {};
+    REQUIRE(h.loader.load("coap", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    h.advance_ms(60);
+
+    uint8_t rpc_tok[4]{};
+    bool got_tok = false;
+    for (size_t i = 0; i < h.drv.sent.size(); ++i) {
+        CoapMessage m{};
+        if (CoapCodec::decode(h.drv.sent[i].data.data(), h.drv.sent[i].data.size(), m) != CoapStatus::Ok) continue;
+        if (m.type != CoapType::Confirmable) continue;
+        std::string raw(reinterpret_cast<const char*>(h.drv.sent[i].data.data()), h.drv.sent[i].data.size());
+        if (m.has_observe && m.observe == 0 && raw.find("cmd") != std::string::npos && m.token_len == 4) {
+            std::memcpy(rpc_tok, m.token, 4);
+            got_tok = true;
+        }
+        auto ack = make_coap_pkt(CoapType::Acknowledgement, CoapCode::Changed,
+                                 m.message_id, m.token, m.token_len,
+                                 m.has_observe ? 0 : -1, "");
+        h.mux.on_driver_recv(h.drv.last_open_id, ack.data(), static_cast<uint32_t>(ack.size()));
+    }
+    REQUIRE(got_tok);
+
+    const std::string rpc =
+        "{\"id\":\"91\",\"method\":\"applet\",\"params\":{\"action\":\"transport.set\",\"transport\":\"mqtt\"}}";
+    auto notif = make_coap_pkt(CoapType::Confirmable, CoapCode::Content,
+                               0x3333u, rpc_tok, 4, 1, rpc);
+    h.mux.on_driver_recv(h.drv.last_open_id, notif.data(), static_cast<uint32_t>(notif.size()));
+    h.advance_ms(500);
+    REQUIRE(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    REQUIRE(h.files.count("cfg/iot.json") == 1);
+    CHECK(h.files["cfg/iot.json"].find("\"transport\":\"mqtt\"") != std::string::npos);
+    CHECK(h.files["cfg/iot.json"].find("\"logsEnabled\":") != std::string::npos);
+
+    // Restart iot only: the running mqtt applet is picked from the saved config.
+    REQUIRE(h.loader.unload("iot", err, sizeof err));
+    REQUIRE(h.loader.load("iot", err, sizeof err));
+    CHECK(h.loader.state("mqtt") == KERNEL_APP_RUNNING);
+    CHECK(h.loader.state("coap") == KERNEL_APP_STOPPED);
+    h.advance_ms(60);
     CHECK(h.drv.last_proto == KERNEL_PROTO_TCP);
 }
 

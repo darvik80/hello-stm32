@@ -310,7 +310,8 @@ enum : uint8_t { kTxNone = 0, kTxCoap = 1, kTxMqtt = 2 };
 struct IotState {
     uint8_t            tx              = kTxNone;   ///< Active transport (kTxNone while detached).
     uint8_t            excluded_tx     = kTxNone;   ///< Transport that was just stopped: never pick it.
-    bool               prefer_coap     = true;      ///< Tie-break when both transports run.
+    bool               prefer_coap     = true;      ///< Saved transport choice (cfg/iot.json).
+    bool               tx_from_cfg     = false;     ///< prefer_coap came from cfg/iot.json.
     bool               use_coap        = true;
     bool               online          = false;
     bool               connecting      = false;
@@ -596,6 +597,16 @@ void load_iot_cfg() noexcept
         g_iot.log_level = lv;
         if (g_k->log && g_k->log->set_level) g_k->log->set_level(lv);
     }
+    etl::string_view tx_sv;
+    if (json_get_string(sv, "transport", tx_sv)) {
+        if (tx_sv == "mqtt") {
+            g_iot.prefer_coap = false;
+            g_iot.tx_from_cfg = true;
+        } else if (tx_sv == "coap") {
+            g_iot.prefer_coap = true;
+            g_iot.tx_from_cfg = true;
+        }
+    }
 }
 
 void save_iot_cfg() noexcept
@@ -607,6 +618,9 @@ void save_iot_cfg() noexcept
     sb.puts(g_iot.logs_enabled ? "true" : "false");
     sb.puts(",\"logLevel\":");
     sb.put_json_str(log_level_name(g_iot.log_level));
+    sb.puts(",\"transport\":");
+    const bool coap_pref = (g_iot.tx == kTxNone) ? g_iot.prefer_coap : (g_iot.tx == kTxCoap);
+    sb.put_json_str(coap_pref ? "coap" : "mqtt");
     sb.put('}');
     if (!g_k->fs->write_begin(KERNEL_VOL_FLASH, kIotCfgPath)) return;
     const int ok = g_k->fs->write_chunk(KERNEL_VOL_FLASH,
@@ -1002,6 +1016,10 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                     ob.puts(g_iot.logs_enabled ? "true" : "false");
                     ob.puts(",\"logLevel\":");
                     ob.put_json_str(log_level_name(g_iot.log_level));
+                    ob.puts(",\"transport\":");
+                    ob.put_json_str(g_iot.tx == kTxCoap ? "coap"
+                                   : g_iot.tx == kTxMqtt ? "mqtt"
+                                   : g_iot.prefer_coap ? "coap" : "mqtt");
                     ob.put('}');
                 }
             }
@@ -1020,6 +1038,8 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
             }
             const uint8_t want = (tx_sv == "coap") ? kTxCoap : kTxMqtt;
             if (g_iot.tx == want) {
+                g_iot.prefer_coap = (want == kTxCoap);
+                save_iot_cfg();
                 send_rpc_reply(req_id, 0, "ok");
                 return;
             }
@@ -1044,6 +1064,10 @@ void handle_rpc_request(etl::string_view req_id, etl::string_view payload) noexc
                 sb.puts(g_iot.logs_enabled ? "true" : "false");
                 sb.puts(",\"logLevel\":");
                 sb.put_json_str(log_level_name(g_iot.log_level));
+                sb.puts(",\"transport\":");
+                sb.put_json_str(g_iot.tx == kTxCoap ? "coap"
+                               : g_iot.tx == kTxMqtt ? "mqtt"
+                               : g_iot.prefer_coap ? "coap" : "mqtt");
                 sb.put('}');
                 send_rpc_reply(req_id, 0, "ok", etl::string_view(sb.data, sb.len));
                 return;
@@ -1559,11 +1583,12 @@ void begin_connect() noexcept
 
 //--- Transport selection (runtime) ---
 //
-// Exactly one of the coap / mqtt applets is attached while iot runs. The choice is made
-// at iot start from what is running: the preferred transport when both run, the running
-// one when just one does, and the preferred one (loaded) when neither does. When the
-// attached applet is stopped, iot drops it and attaches the other one. Stopping a
-// transport therefore starts the other; starting or stopping the idle one changes nothing.
+// Exactly one of the coap / mqtt applets is attached while iot runs. The choice is
+// persisted in cfg/iot.json: iot starts on the saved transport (loading it when it is
+// not running) and stops the other one; when the saved image is missing it falls back
+// to the running transport. When the attached applet is stopped, iot drops it, attaches
+// the other one and saves that choice. Stopping a transport therefore starts and
+// persists the other; starting or stopping the idle one changes nothing.
 
 bool applet_running(const char* name) noexcept
 {
@@ -1694,6 +1719,8 @@ void on_app_chg(KernelEvent, const void* arg, void*) noexcept
     log_msg(KERNEL_LOG_WARN, "transport stopped: switching to the other one");
     g_iot.excluded_tx = g_iot.tx;
     detach_transport();
+    g_iot.prefer_coap = (g_iot.excluded_tx != kTxCoap);
+    save_iot_cfg();
     schedule_connect_in(50u);
 }
 
@@ -1718,6 +1745,7 @@ void on_tx_action(void*) noexcept
     }
 
     if (attach_transport(want)) {
+        save_iot_cfg();
         schedule_connect_in(50u);
         report_apps();
     } else {
@@ -1755,8 +1783,23 @@ int iot_init(const KernelApi* kernel) noexcept
 
     load_iot_cfg();
 
-    // Transport is chosen from what is running (coap/mqtt), see pick_transport().
-    if (!attach_transport(pick_transport())) return -2;
+    // The transport saved in cfg/iot.json wins over what autostart started;
+    // without a saved choice the running transport is used, as before.
+    const uint8_t want = g_iot.tx_from_cfg
+                             ? (g_iot.prefer_coap ? kTxCoap : kTxMqtt)
+                             : pick_transport();
+    if (!attach_transport(want)) {
+        const uint8_t other = (want == kTxCoap) ? kTxMqtt : kTxCoap;
+        if (!attach_transport(other)) return -2;
+    }
+    g_iot.prefer_coap = (g_iot.tx == kTxCoap);
+
+    // One transport at a time: stop the idle one so autostart keeps the choice.
+    const char* idle = tx_name(g_iot.tx == kTxCoap ? kTxMqtt : kTxCoap);
+    if (applet_running(idle)) {
+        char err[48] = {};
+        (void)g_k->applet->unload(idle, err, sizeof err);
+    }
 
     if (g_k->log && g_k->log->set_sink) {
         g_k->log->set_sink(on_kernel_log, g_iot.log_level, nullptr);
